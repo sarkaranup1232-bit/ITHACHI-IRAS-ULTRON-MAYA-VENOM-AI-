@@ -46,7 +46,7 @@ jobs:
           SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37" "build-tools;36.0.0" || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" || true
           fi
 
       - name: Set up Gradle cache
@@ -84,7 +84,23 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee build-log.txt
+
+      - name: Save build log
+        if: failure()
+        run: |
+          [ -f build-log.txt ] || exit 0
+          cp build-log.txt /tmp/build-log.txt
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git checkout --orphan build-logs
+          git rm -rfq --cached .
+          cp /tmp/build-log.txt .
+          git add -f build-log.txt
+          git commit -qm "build log"
+          git push -f origin build-logs
 
       - name: Prepare downloadable APK file
         id: apk
