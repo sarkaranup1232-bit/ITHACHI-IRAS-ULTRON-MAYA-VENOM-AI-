@@ -142,6 +142,7 @@ fun AccessCenterScreen(
     onPickAndShareSocial: (SocialPlatform) -> Unit,
     onOpenAutomationHub: () -> Unit = {},
     onOpenBugHunter: () -> Unit = {},
+    onOpenDataHub: () -> Unit = {},
     onReplayWakeDemo: () -> Unit = {},
     onSelectGreetingStyle: (GreetingStyle) -> Unit = {},
     onSelectThemePreset: (ThemeSurfacePreset) -> Unit = {},
@@ -258,6 +259,27 @@ fun AccessCenterScreen(
             ) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Recheck permissions", tint = accents.primaryGlow)
             }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Button(
+            onClick = onOpenDataHub,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accents.primaryGlow.copy(alpha = 0.18f),
+                contentColor = HudWhite
+            ),
+            border = BorderStroke(1.dp, accents.primaryGlow.copy(alpha = 0.82f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 680.dp)
+                .height(48.dp)
+                .testTag("access_open_data_hub_btn")
+        ) {
+            Icon(Icons.Filled.Hub, contentDescription = null, tint = accents.primaryGlow, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("OPEN DATA & API HUB (VAULT & META GRAPH)", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
         }
 
         Spacer(modifier = Modifier.height(8.dp))

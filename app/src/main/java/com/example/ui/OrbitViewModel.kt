@@ -11,11 +11,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.AgentEmotion
+import com.example.core.AgentHubTask
 import com.example.core.AgentMoodState
 import com.example.core.AgentPowerEngine
 import com.example.core.AgentPrompts
 import com.example.core.AgentSpecialistRouter
+import com.example.core.ApiHubService
+import com.example.core.ApiHubSummary
 import com.example.core.ApiKeyVerificationResult
+import com.example.core.ApiProviderId
+import com.example.core.ApiProviderPublicConfig
 import com.example.core.AppIconPreset
 import com.example.core.AppIconSwitcher
 import com.example.core.AppLaunchResolution
@@ -51,9 +56,12 @@ import com.example.core.ContactMatch
 import com.example.core.SafeDeviceInsights
 import com.example.core.SearchCardEnricher
 import com.example.core.SearchIntelCard
+import com.example.core.SocialActivityLogEntry
 import com.example.core.SocialAutomationHub
 import com.example.core.SocialPlatform
+import com.example.core.SocialPostDraft
 import com.example.core.SoundFxEngine
+import com.example.core.MetaLinkStatus
 import com.example.core.StepCounterMonitor
 import com.example.core.SystemController
 import com.example.core.UltronRoutineId
@@ -250,8 +258,10 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
     private var latestSteps: Int? = null
     private val triggerMonitor = DeviceTriggerMonitor(application) { event -> handleDeviceTrigger(event) }
     private val geminiDirectClient = GeminiDirectClient(application)
+    val apiHubService = ApiHubService(application)
     private val weatherClient = WeatherClient(application)
     private val networkMonitor = NetworkMonitor(application)
+    private var hasMigratedLegacyGeminiToVault = false
     private var lastReportedOnline: Boolean? = null
     val voiceEngine = VoiceEngine(
         context = application,
@@ -290,6 +300,20 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
     val partialTranscript: StateFlow<String> = voiceEngine.partialTranscript
     val audioLevel: StateFlow<Float> = voiceEngine.audioLevel
     val activeVoiceBackend: StateFlow<String> = voiceEngine.activeVoiceBackend
+
+    val hubProviders: StateFlow<List<ApiProviderPublicConfig>> = apiHubService.providers
+    val hubSummary: StateFlow<ApiHubSummary> = apiHubService.summary
+    val hubTestingAll: StateFlow<Boolean> = apiHubService.isTestingAll
+    val metaLinkStatus: StateFlow<MetaLinkStatus> = apiHubService.metaLinkStatus
+    val socialDrafts: StateFlow<List<SocialPostDraft>> = apiHubService.drafts
+    val socialActivityLogs: StateFlow<List<SocialActivityLogEntry>> = apiHubService.activityLogs
+
+    private val _pickedSocialImageUri = MutableStateFlow("")
+    val pickedSocialImageUri: StateFlow<String> = _pickedSocialImageUri.asStateFlow()
+    private val _socialPayloadPreview = MutableStateFlow<String?>(null)
+    val socialPayloadPreview: StateFlow<String?> = _socialPayloadPreview.asStateFlow()
+    private val _isPublishingSocial = MutableStateFlow(false)
+    val isPublishingSocial: StateFlow<Boolean> = _isPublishingSocial.asStateFlow()
 
     private val chatHistory = mutableListOf<Content>()
     private val plainHistory = mutableListOf<Pair<String, String>>()
@@ -338,7 +362,8 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             floatingOrbOn = floatingOrbActive.value,
             waAlertCount = notifications.value.count { it.isWhatsApp },
             weatherSnippet = weatherSnippet,
-            memorySnippet = memorySnippet
+            memorySnippet = memorySnippet,
+            apiHubAvailability = apiHubService.buildAgentAvailabilitySummary()
         )
     }
 
@@ -397,6 +422,13 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     // Blank-First contract: do not inject pre-session greeting text on cold idle
                     state.copy(settings = settings)
+                }
+                if (!hasMigratedLegacyGeminiToVault && settings.geminiApiKey.isNotBlank()) {
+                    hasMigratedLegacyGeminiToVault = true
+                    val existingGemini = apiHubService.providers.value.firstOrNull { it.id == ApiProviderId.GEMINI }
+                    if (existingGemini != null && !existingGemini.hasPrimaryKey) {
+                        apiHubService.syncGeminiFromLegacySettings(settings.geminiApiKey)
+                    }
                 }
                 scheduleActivationPrewarmIfNeeded(settings)
             }
@@ -873,13 +905,51 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             try {
-                val userKey = _uiState.value.settings.geminiApiKey.trim()
+                val lowerCmd = text.lowercase()
+
+                // AI Agent Hub Integration Hook: verify enabled APIs & handle Hub-backed tools
+                val hubShortCircuitReply: Pair<String, List<SearchIntelCard>>? = handleAgentHubTaskHook(text, lowerCmd)
+                if (hubShortCircuitReply != null) {
+                    val (replyText, hubCards) = hubShortCircuitReply
+                    soundEngine.play(HudSound.AI_COMPLETE)
+                    _uiState.update { state ->
+                        state.copy(
+                            activeRoutingPath = "DATA & API HUB",
+                            aiState = AiCoreState.Success(replyText),
+                            lastAiReply = replyText,
+                            latestSearchCards = if (hubCards.isNotEmpty()) hubCards else state.latestSearchCards,
+                            messages = state.messages.map { m ->
+                                if (m.id == streamingMsgId) {
+                                    m.copy(text = replyText, isStreaming = false, searchCards = hubCards)
+                                } else m
+                            }
+                        )
+                    }
+                    if (_uiState.value.settings.autoSpeakTts && !_uiState.value.settings.quietModeEnabled) {
+                        voiceEngine.speak(
+                            text = replyText,
+                            mode = mode,
+                            preferredLocaleTag = _uiState.value.settings.voiceLocaleTag,
+                            preferElevenLabs = _uiState.value.settings.elevenLabsPreferred,
+                            emotion = _uiState.value.agentMoods[mode]?.emotion ?: AgentEmotion.CALM
+                        )
+                    }
+                    return@launch
+                }
+
+                val geminiEnabledInHub = apiHubService.isProviderEnabledAndConfigured(ApiProviderId.GEMINI)
+                val geminiVaultCfg = apiHubService.providers.value.firstOrNull { it.id == ApiProviderId.GEMINI }
+                val legacyKey = _uiState.value.settings.geminiApiKey.trim()
+                val userKey = when {
+                    geminiEnabledInHub -> apiHubService.requireActiveKey(ApiProviderId.GEMINI).getOrNull().orEmpty()
+                    geminiVaultCfg?.hasPrimaryKey == true && !geminiVaultCfg.enabled -> "" // Respect Hub disable toggle
+                    else -> legacyKey
+                }
                 var fullRaw = ""
                 var usedLabel = routePath
                 var groundedLinks = emptyList<GroundedChunkLink>()
 
                 // Deep Web Research Mode boost (GitHub-style structured brief + verified source points)
-                val lowerCmd = text.lowercase()
                 val isDeepResearch = listOf("research", "রিসার্চ", "github", "website", "ওয়েবসাইট", "ওয়েবসাইট", "deep search", "সার্চ করে")
                     .any { it in lowerCmd }
                 val effectivePrompt = if (isDeepResearch) {
@@ -896,7 +966,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                     text
                 }
 
-                // Fast Real-Time Direct Gemini API + Google Search Grounding when user entered their Gemini API Key
+                // Fast Real-Time Direct Gemini API + Google Search Grounding when active
                 if (userKey.isNotBlank()) {
                     val directResult = geminiDirectClient.generateWithGoogleSearch(
                         apiKey = userKey,
@@ -923,6 +993,19 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             )
                         }
+                    }
+                }
+
+                // If Gemini key is off/unavailable and OpenAI/OpenRouter is enabled in Hub, route via Hub
+                if (fullRaw.isBlank() && apiHubService.isProviderEnabledAndConfigured(ApiProviderId.OPENAI_COMPAT)) {
+                    val openAiRes = apiHubService.executeOpenAiCompatChat(
+                        systemPrompt = buildSystemInstructionText(mode),
+                        history = plainHistory.toList(),
+                        userPrompt = effectivePrompt
+                    )
+                    openAiRes.onSuccess { reply ->
+                        fullRaw = reply
+                        usedLabel = "HUB • OPENAI/OPENROUTER"
                     }
                 }
 
@@ -2073,6 +2156,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
     fun setGeminiApiKey(key: String) {
         val cleaned = key.trim()
         voiceEngine.setUserGeminiApiKey(cleaned)
+        apiHubService.syncGeminiFromLegacySettings(cleaned)
         viewModelScope.launch { preferences.setGeminiApiKey(cleaned) }
         if (cleaned.isNotBlank()) {
             showNotice("Verifying Gemini API key…")
@@ -3706,6 +3790,219 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         chatHistory.clear()
         plainHistory.clear()
         _uiState.update { it.copy(messages = emptyList(), aiState = AiCoreState.Idle, latestSearchCards = emptyList()) }
+    }
+
+    // ==================== DATA & API HUB + SOCIAL MANAGER ACTIONS ====================
+
+    private suspend fun handleAgentHubTaskHook(
+        rawText: String,
+        lower: String
+    ): Pair<String, List<SearchIntelCard>>? {
+        // 1. Social media posting request via AI Agent
+        val isSocialPublishPrompt = listOf(
+            "post to facebook", "post on facebook", "publish on facebook",
+            "post to instagram", "post on instagram", "publish on instagram",
+            "publish to meta", "social post", "schedule post"
+        ).any { it in lower }
+        if (isSocialPublishPrompt) {
+            val readinessMsg = apiHubService.checkTaskReadiness(AgentHubTask.META_SOCIAL_POST)
+            if (readinessMsg != null) {
+                return readinessMsg to emptyList()
+            }
+            val targetPlat = when {
+                "facebook" in lower && "instagram" !in lower -> com.example.core.SocialTargetPlatform.FACEBOOK
+                "instagram" in lower && "facebook" !in lower -> com.example.core.SocialTargetPlatform.INSTAGRAM
+                else -> com.example.core.SocialTargetPlatform.BOTH
+            }
+            val cleanedCaption = rawText
+                .replace(Regex("^(?:post|publish|create social post)\\s+(?:to|on)\\s+(?:facebook|instagram|meta)\\s*:?\\s*", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .ifBlank { rawText }
+            val saved = apiHubService.saveSocialDraft(
+                SocialPostDraft(caption = cleanedCaption, platform = targetPlat, statusLabel = "AGENT DRAFT")
+            )
+            return ("Saved a ${targetPlat.label} draft in Data & API Hub → Social Manager: \"${saved.caption.take(80)}\". Open the API HUB tab to review preview and tap Publish Now.") to emptyList()
+        }
+
+        // 2. YouTube Data API lookup
+        val isYouTubeApiPrompt = listOf(
+            "youtube lookup", "search youtube", "find youtube", "youtube video", "youtube channel", "youtube data"
+        ).any { it in lower }
+        if (isYouTubeApiPrompt) {
+            val readinessMsg = apiHubService.checkTaskReadiness(AgentHubTask.YOUTUBE_LOOKUP)
+            if (readinessMsg != null) return readinessMsg to emptyList()
+            val query = rawText.replace(Regex("youtube(?:\\s+data|\\s+lookup|\\s+search)?", RegexOption.IGNORE_CASE), "").trim().ifBlank { rawText }
+            val res = apiHubService.executeYouTubeLookup(query)
+            return res.fold(
+                onSuccess = { cards ->
+                    if (cards.isEmpty()) {
+                        "YouTube Data API v3 returned no matching videos for \"$query\"." to emptyList()
+                    } else {
+                        val summary = cards.take(3).joinToString("\n") {
+                            "• ${it.title} (${it.bullets.firstOrNull().orEmpty()})"
+                        }
+                        "YouTube Data API results for \"$query\":\n$summary" to cards
+                    }
+                },
+                onFailure = { err -> (err.message ?: "YouTube Data API lookup failed.") to emptyList() }
+            )
+        }
+
+        // 3. Explicit Google Custom Search API call
+        if ("custom search" in lower || "search api" in lower) {
+            val readinessMsg = apiHubService.checkTaskReadiness(AgentHubTask.WEB_SEARCH)
+            if (readinessMsg != null) return readinessMsg to emptyList()
+            val query = rawText.replace(Regex("custom\\s+search|search\\s+api", RegexOption.IGNORE_CASE), "").trim().ifBlank { rawText }
+            val res = apiHubService.executeCustomSearch(query)
+            return res.fold(
+                onSuccess = { cards ->
+                    if (cards.isEmpty()) {
+                        "Google Custom Search returned no matches for \"$query\"." to emptyList()
+                    } else {
+                        val summary = cards.take(3).joinToString("\n") { "• ${it.title} — ${it.sourceDomain}" }
+                        "Google Custom Search results for \"$query\":\n$summary" to cards
+                    }
+                },
+                onFailure = { err -> (err.message ?: "Custom Search failed.") to emptyList() }
+            )
+        }
+
+        // 4. Explicit Google Drive Sync check
+        if ("google drive" in lower && ("sync" in lower || "backup" in lower || "upload" in lower)) {
+            val readinessMsg = apiHubService.checkTaskReadiness(AgentHubTask.GOOGLE_DRIVE_SYNC)
+            if (readinessMsg != null) return readinessMsg to emptyList()
+        }
+
+        return null
+    }
+
+    fun toggleHubProviderEnabled(id: ApiProviderId, enabled: Boolean) {
+        soundEngine.play(HudSound.UI_TICK)
+        apiHubService.setProviderEnabled(id, enabled)
+        showNotice("${id.displayName} ${if (enabled) "enabled" else "disabled"} for AI Agent.")
+    }
+
+    fun saveHubProviderConfig(
+        id: ApiProviderId,
+        newPrimaryKeyOrNull: String?,
+        newSecondarySecretOrNull: String?,
+        extra1: String,
+        extra2: String,
+        extra3: String,
+        extra4: String,
+        backendProxyUrl: String,
+        tokenExpiryDays: Int?
+    ) {
+        soundEngine.play(HudSound.API_ACTIVATED, haptic = true, volumeScale = 0.85f)
+        apiHubService.saveProviderConfig(
+            id = id,
+            enabled = true,
+            newPrimaryKeyOrNull = newPrimaryKeyOrNull,
+            newSecondarySecretOrNull = newSecondarySecretOrNull,
+            extra1 = extra1,
+            extra2 = extra2,
+            extra3 = extra3,
+            extra4 = extra4,
+            backendProxyUrl = backendProxyUrl,
+            tokenExpiryDays = tokenExpiryDays
+        )
+        if (id == ApiProviderId.GEMINI && newPrimaryKeyOrNull != null) {
+            voiceEngine.setUserGeminiApiKey(newPrimaryKeyOrNull)
+            viewModelScope.launch { preferences.setGeminiApiKey(newPrimaryKeyOrNull) }
+        }
+        showNotice("${id.displayName} saved securely in encrypted vault.")
+    }
+
+    fun testHubProviderConnection(id: ApiProviderId) {
+        viewModelScope.launch {
+            showNotice("Testing ${id.displayName} connection…")
+            val updated = apiHubService.testConnection(id)
+            if (updated.connectionState == com.example.core.ApiConnectionState.CONNECTED) {
+                soundEngine.play(HudSound.API_ACTIVATED, haptic = true, volumeScale = 0.85f)
+            } else {
+                soundEngine.play(HudSound.ERROR_BUZZ, haptic = true)
+            }
+            showNotice("${id.displayName}: ${updated.lastStatusMessage}")
+        }
+    }
+
+    fun testAllHubConnections() {
+        viewModelScope.launch {
+            showNotice("Testing all configured API connections…")
+            apiHubService.testAllConnections()
+            val summary = apiHubService.summary.value
+            soundEngine.play(
+                if (summary.failingCount == 0) HudSound.AI_COMPLETE else HudSound.ERROR_BUZZ,
+                haptic = true
+            )
+            showNotice("Hub check complete • ${summary.activeCount} active, ${summary.failingCount} failing.")
+        }
+    }
+
+    fun revealHubSecretForView(id: ApiProviderId, secondary: Boolean): String {
+        return apiHubService.readSecretForClipboard(id, secondary)
+    }
+
+    fun copyHubSecretToClipboard(id: ApiProviderId, secondary: Boolean) {
+        val secret = apiHubService.readSecretForClipboard(id, secondary)
+        if (secret.isBlank()) {
+            showNotice("No stored secret to copy for ${id.displayName}.")
+            return
+        }
+        val cm = getApplication<Application>().getSystemService(android.content.ClipboardManager::class.java)
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText("${id.displayName} secret", secret))
+        soundEngine.play(HudSound.UI_TICK)
+        showNotice("Copied ${id.displayName} secret to clipboard.")
+    }
+
+    fun clearHubProviderSecrets(id: ApiProviderId) {
+        soundEngine.play(HudSound.UI_TICK)
+        apiHubService.clearProviderSecrets(id)
+        if (id == ApiProviderId.GEMINI) {
+            voiceEngine.setUserGeminiApiKey("")
+            viewModelScope.launch { preferences.setGeminiApiKey("") }
+        }
+        showNotice("Cleared ${id.displayName} secrets from vault.")
+    }
+
+    fun setPickedSocialImageUri(uri: Uri?) {
+        _pickedSocialImageUri.value = uri?.toString().orEmpty()
+    }
+
+    fun saveSocialDraft(draft: SocialPostDraft) {
+        soundEngine.play(HudSound.UI_TICK)
+        apiHubService.saveSocialDraft(draft)
+        showNotice("Social draft saved to queue.")
+    }
+
+    fun deleteSocialDraft(draftId: String) {
+        soundEngine.play(HudSound.UI_TICK)
+        apiHubService.deleteSocialDraft(draftId)
+        showNotice("Draft removed from queue.")
+    }
+
+    fun testSocialPayload(draft: SocialPostDraft) {
+        val (ok, preview) = apiHubService.testSocialPayload(draft)
+        _socialPayloadPreview.value = preview
+        soundEngine.play(if (ok) HudSound.AI_COMPLETE else HudSound.ERROR_BUZZ, haptic = true)
+        showNotice(if (ok) "Meta Graph payload validated." else "Payload validation needs attention.")
+    }
+
+    fun publishSocialDraft(draft: SocialPostDraft) {
+        if (_isPublishingSocial.value) return
+        viewModelScope.launch {
+            _isPublishingSocial.value = true
+            try {
+                val outcome = apiHubService.publishSocialDraft(draft)
+                soundEngine.play(
+                    if (outcome.isSuccess) HudSound.BOOST_READY else HudSound.ERROR_BUZZ,
+                    haptic = true
+                )
+                showNotice("${outcome.statusLabel}: ${outcome.summary}")
+            } finally {
+                _isPublishingSocial.value = false
+            }
+        }
     }
 
     override fun onCleared() {

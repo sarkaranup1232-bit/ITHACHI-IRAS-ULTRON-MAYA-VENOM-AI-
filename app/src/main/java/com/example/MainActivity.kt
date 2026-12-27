@@ -41,11 +41,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -112,6 +114,7 @@ import com.example.ui.components.VenomCleanupConsentDialog
 import com.example.ui.components.VenomMacroSheetDialog
 import com.example.ui.screens.AccessCenterScreen
 import com.example.ui.screens.CommsConsoleScreen
+import com.example.ui.screens.DataApiHubScreen
 import com.example.ui.screens.MemoryCoreScreen
 import com.example.ui.screens.OrbitCoreScreen
 import com.example.ui.theme.CrimsonOrbitTheme
@@ -123,6 +126,7 @@ import com.example.ui.theme.ObsidianBase
 private const val ROUTE_CORE = "core"
 private const val ROUTE_COMMS = "comms"
 private const val ROUTE_MEMORY = "memory"
+private const val ROUTE_DATA_HUB = "data_hub"
 private const val ROUTE_ACCESS = "access"
 
 private data class MousomiNavItem(
@@ -137,6 +141,7 @@ private val NAV_ITEMS = listOf(
     MousomiNavItem(ROUTE_CORE, "CORE", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_core"),
     MousomiNavItem(ROUTE_COMMS, "COMMS", Icons.Filled.Forum, Icons.Outlined.Forum, "nav_comms"),
     MousomiNavItem(ROUTE_MEMORY, "MEMORY", Icons.Filled.Memory, Icons.Outlined.Memory, "nav_memory"),
+    MousomiNavItem(ROUTE_DATA_HUB, "API HUB", Icons.Filled.Hub, Icons.Outlined.Hub, "nav_data_hub"),
     MousomiNavItem(ROUTE_ACCESS, "ACCESS", Icons.Filled.AdminPanelSettings, Icons.Outlined.AdminPanelSettings, "nav_access")
 )
 
@@ -218,6 +223,15 @@ private fun MousomiAiApp(
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val audioLevel by viewModel.audioLevel.collectAsStateWithLifecycle()
     val voiceBackend by viewModel.activeVoiceBackend.collectAsStateWithLifecycle()
+    val hubProviders by viewModel.hubProviders.collectAsStateWithLifecycle()
+    val hubSummary by viewModel.hubSummary.collectAsStateWithLifecycle()
+    val hubTestingAll by viewModel.hubTestingAll.collectAsStateWithLifecycle()
+    val metaLinkStatus by viewModel.metaLinkStatus.collectAsStateWithLifecycle()
+    val socialDrafts by viewModel.socialDrafts.collectAsStateWithLifecycle()
+    val socialActivityLogs by viewModel.socialActivityLogs.collectAsStateWithLifecycle()
+    val pickedSocialImageUri by viewModel.pickedSocialImageUri.collectAsStateWithLifecycle()
+    val socialPayloadPreview by viewModel.socialPayloadPreview.collectAsStateWithLifecycle()
+    val isPublishingSocial by viewModel.isPublishingSocial.collectAsStateWithLifecycle()
     var showStartupBoot by rememberSaveable { mutableStateOf(voiceLaunchTrigger == 0 && wakeLaunchTrigger == 0) }
     var showManualWizard by rememberSaveable { mutableStateOf(false) }
     var showAgentDeck by rememberSaveable { mutableStateOf(false) }
@@ -267,6 +281,12 @@ private fun MousomiAiApp(
                 platform = platform
             )
         }
+    }
+
+    val hubSocialPhotoPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        viewModel.setPickedSocialImageUri(uri)
     }
 
     val micLauncher = rememberLauncherForActivityResult(
@@ -812,6 +832,9 @@ private fun MousomiAiApp(
                                             viewModel.refreshDeviceInsights()
                                             showBugHunter = true
                                         },
+                                        onOpenDataHub = {
+                                            navigateTo(ROUTE_DATA_HUB)
+                                        },
                                         onReplayWakeDemo = {
                                             navigateTo(ROUTE_CORE)
                                             viewModel.replayWakeUpDemo()
@@ -826,6 +849,38 @@ private fun MousomiAiApp(
                                         onSpeechPitchChange = { viewModel.setTtsSpeechPitch(it) },
                                         onToggleCallFocusStop = { viewModel.setCallFocusStopAndRelease(it) },
                                         onToggleMediaFocusPause = { viewModel.setMediaFocusPause(it) }
+                                    )
+                                }
+
+                                composable(ROUTE_DATA_HUB) {
+                                    DataApiHubScreen(
+                                        providers = hubProviders,
+                                        summary = hubSummary,
+                                        isTestingAll = hubTestingAll,
+                                        metaLinkStatus = metaLinkStatus,
+                                        socialDrafts = socialDrafts,
+                                        socialActivityLogs = socialActivityLogs,
+                                        pickedSocialImageUri = pickedSocialImageUri,
+                                        socialPayloadPreview = socialPayloadPreview,
+                                        isPublishingSocial = isPublishingSocial,
+                                        onTestAllConnections = { viewModel.testAllHubConnections() },
+                                        onToggleProviderEnabled = { id, en -> viewModel.toggleHubProviderEnabled(id, en) },
+                                        onSaveProviderConfig = { id, pk, sec, e1, e2, e3, e4, proxy, exp ->
+                                            viewModel.saveHubProviderConfig(id, pk, sec, e1, e2, e3, e4, proxy, exp)
+                                        },
+                                        onTestProviderConnection = { id -> viewModel.testHubProviderConnection(id) },
+                                        onRevealSecretForView = { id, sec -> viewModel.revealHubSecretForView(id, sec) },
+                                        onCopySecret = { id, sec -> viewModel.copyHubSecretToClipboard(id, sec) },
+                                        onClearProviderSecrets = { id -> viewModel.clearHubProviderSecrets(id) },
+                                        onPickSocialPhoto = {
+                                            hubSocialPhotoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        onSaveSocialDraft = { draft -> viewModel.saveSocialDraft(draft) },
+                                        onDeleteSocialDraft = { id -> viewModel.deleteSocialDraft(id) },
+                                        onTestSocialPayload = { draft -> viewModel.testSocialPayload(draft) },
+                                        onPublishSocialNow = { draft -> viewModel.publishSocialDraft(draft) }
                                     )
                                 }
                             }

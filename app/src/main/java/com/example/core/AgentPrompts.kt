@@ -147,7 +147,8 @@ object AgentPrompts {
         waAlertCount: Int,
         weatherSnippet: String,
         memorySnippet: String,
-        voiceLocaleTag: String = "en-US"
+        voiceLocaleTag: String = "en-US",
+        apiHubAvailability: String = ""
     ): String {
         val roleBlock = when (mode) {
             CoreVisualMode.MAYA -> mayaContract()
@@ -162,6 +163,12 @@ object AgentPrompts {
             voiceLocaleTag.startsWith("hi", ignoreCase = true) -> "Hindi ($voiceLocaleTag)"
             else -> "English ($voiceLocaleTag)"
         }
+        val hubBlock = if (apiHubAvailability.isNotBlank()) {
+            """
+            - Data & API Hub Status (Only use ENABLED/ACTIVE integrations; if user asks for a disabled or missing API like Custom Search, YouTube Data, Google Drive, OpenAI/OpenRouter, or Facebook/Instagram posting, politely tell them to enable/configure it inside the "Data & API Hub" tab):
+            $apiHubAvailability
+            """.trimIndent()
+        } else ""
 
         return """
             $roleBlock
@@ -176,6 +183,7 @@ object AgentPrompts {
             - Protocols: Autonomy=$autonomyLabel, Discipline=$disciplineLabel, Quiet/Recording=$quietMode, Dry-Run=$dryRunEnabled, Background Wake=$backgroundWake, Creator Cadence=${uploadCadenceDays}d
             - Device Telemetry: RAM $ramPercent%, Battery $batteryPercent% (${String.format(Locale.US, "%.1f", batteryTempC)}°C), Storage $storagePercent%, Network $networkLabel, Torch ${if (torchOn) "ON" else "OFF"}, Floating Orb ${if (floatingOrbOn) "ON" else "OFF"}, Recent WhatsApp Alerts: $waAlertCount
             - Live Weather: $weatherSnippet
+            $hubBlock
             - Authorized Memory Core:
             $memorySnippet
 

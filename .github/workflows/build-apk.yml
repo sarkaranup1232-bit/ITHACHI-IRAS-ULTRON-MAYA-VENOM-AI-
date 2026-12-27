@@ -39,15 +39,18 @@ jobs:
       - name: Set up Android SDK & accept licenses
         uses: android-actions/setup-android@v3
 
-      - name: Accept all SDK licenses & ensure SDK Platform 37
+      - name: Accept all SDK licenses & ensure SDK Platform 37.0
         run: |
+          set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           mkdir -p "$SDK_ROOT/licenses"
-          SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" || true
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $SDK_ROOT"
+            exit 1
           fi
+          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -86,21 +89,16 @@ jobs:
       - name: Build Debug APK
         run: |
           set -o pipefail
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee build-log.txt
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: Save build log
-        if: failure()
-        run: |
-          [ -f build-log.txt ] || exit 0
-          cp build-log.txt /tmp/build-log.txt
-          git config user.name github-actions
-          git config user.email github-actions@github.com
-          git checkout --orphan build-logs
-          git rm -rfq --cached .
-          cp /tmp/build-log.txt .
-          git add -f build-log.txt
-          git commit -qm "build log"
-          git push -f origin build-logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Prepare downloadable APK file
         id: apk
