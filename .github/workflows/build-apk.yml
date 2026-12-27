@@ -39,6 +39,16 @@ jobs:
       - name: Set up Android SDK & accept licenses
         uses: android-actions/setup-android@v3
 
+      - name: Accept all SDK licenses & ensure SDK Platform 37
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          mkdir -p "$SDK_ROOT/licenses"
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37" "build-tools;36.0.0" || true
+          fi
+
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -74,7 +84,7 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Prepare downloadable APK file
         id: apk

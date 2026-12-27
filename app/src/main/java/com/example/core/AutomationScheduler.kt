@@ -1,5 +1,6 @@
 package com.example.core
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -8,12 +9,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -209,25 +213,28 @@ class DeviceTriggerMonitor(
     private var sensorRegistered = false
     private var lastShakeAt = 0L
 
+    private fun extractBluetoothDeviceName(intent: Intent?): String {
+        if (intent == null) return "Bluetooth Device"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return "Bluetooth Device"
+        }
+        return runCatching {
+            val device = IntentCompat.getParcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            device?.name
+        }.getOrNull() ?: "Bluetooth Device"
+    }
+
     private val powerAndBtReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_POWER_CONNECTED -> onTrigger(DeviceTriggerEvent.ChargerChanged(true))
                 Intent.ACTION_POWER_DISCONNECTED -> onTrigger(DeviceTriggerEvent.ChargerChanged(false))
-                BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                    val name = runCatching {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)?.name
-                    }.getOrNull() ?: "Bluetooth Device"
-                    onTrigger(DeviceTriggerEvent.BluetoothChanged(true, name))
-                }
-                BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                    val name = runCatching {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)?.name
-                    }.getOrNull() ?: "Bluetooth Device"
-                    onTrigger(DeviceTriggerEvent.BluetoothChanged(false, name))
-                }
+                BluetoothDevice.ACTION_ACL_CONNECTED ->
+                    onTrigger(DeviceTriggerEvent.BluetoothChanged(true, extractBluetoothDeviceName(intent)))
+                BluetoothDevice.ACTION_ACL_DISCONNECTED ->
+                    onTrigger(DeviceTriggerEvent.BluetoothChanged(false, extractBluetoothDeviceName(intent)))
             }
         }
     }
