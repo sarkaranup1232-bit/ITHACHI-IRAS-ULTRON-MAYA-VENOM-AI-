@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.GreetingStyle
 import com.example.ui.theme.HudMuted
 import com.example.ui.theme.HudWhite
 import com.example.ui.theme.LocalHudAccents
@@ -52,7 +53,10 @@ import com.example.ui.theme.neonGlow
 fun StartupBootOverlay(
     visible: Boolean,
     reducedMotion: Boolean = false,
+    greetingStyle: GreetingStyle = GreetingStyle.FRIENDLY,
+    callSign: String = "Boss",
     onBootStart: () -> Unit,
+    onBootMilestone: (Int) -> Unit = {},
     onComplete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -60,7 +64,8 @@ fun StartupBootOverlay(
     val accents = LocalHudAccents.current
     val progress = remember { Animatable(0f) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(visible) {
+        progress.snapTo(0f)
         onBootStart()
         progress.animateTo(
             targetValue = 1f,
@@ -70,6 +75,20 @@ fun StartupBootOverlay(
     }
 
     val p = progress.value
+    val milestoneStage = when {
+        p >= 0.88f -> 4
+        p >= 0.82f -> 3
+        p >= 0.65f -> 2
+        p >= 0.45f -> 1
+        p >= 0.25f -> 0
+        else -> -1
+    }
+    LaunchedEffect(milestoneStage) {
+        if (milestoneStage >= 0) {
+            onBootMilestone(milestoneStage)
+        }
+    }
+
     val phaseLabel = when {
         p < 0.20f -> "DORMANT"
         p < 0.45f -> "ASSEMBLY"
@@ -138,6 +157,17 @@ fun StartupBootOverlay(
                 )
             }
 
+            // Optical activation shockwave ring near READY
+            if (p >= 0.72f) {
+                val waveT = ((p - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                drawCircle(
+                    color = accents.secondaryGlow.copy(alpha = (1f - waveT) * 0.72f),
+                    radius = baseR * (0.55f + 0.65f * waveT),
+                    center = Offset(cx, cy),
+                    style = Stroke(width = (1f - waveT) * 6f + 1.5f)
+                )
+            }
+
             // Optical activation iris pulse
             drawCircle(
                 color = accents.primaryGlow.copy(alpha = (0.20f + 0.52f * p) * fadeOut),
@@ -159,12 +189,24 @@ fun StartupBootOverlay(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "ITACHI UNIFIED SYSTEM",
+                text = "MOUSOMI AI • ${accents.mode.displayName} CORE",
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.4.sp
+                    letterSpacing = 2.0.sp
                 ).neonGlow(accents.primaryGlow, blur = 18f, alpha = 0.85f),
                 color = HudWhite.copy(alpha = fadeOut)
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            val welcomeLine = when (greetingStyle) {
+                GreetingStyle.FRIENDLY -> "Hello $callSign, systems are waking up smoothly."
+                GreetingStyle.DIRECT -> "$callSign • Core online and ready."
+                GreetingStyle.FORMAL -> "Good day $callSign. Diagnostics synchronized."
+                GreetingStyle.CUSTOM -> "Welcome back, $callSign."
+            }
+            Text(
+                text = welcomeLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = HudWhite.copy(alpha = 0.85f * fadeOut)
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(

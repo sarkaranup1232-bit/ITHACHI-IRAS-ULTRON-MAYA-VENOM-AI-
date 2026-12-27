@@ -126,44 +126,59 @@ interface CreatorVideoDao {
     suspend fun delete(video: CreatorVideo)
 }
 
-@Entity(tableName = "call_records")
-data class CallRecord(
+enum class ScheduledTaskType(val label: String) {
+    BIRTHDAY("Birthday Greeting"),
+    MUSIC_LAUNCH("Scheduled Music"),
+    MESSAGE_QUEUE("Scheduled Message"),
+    MORNING_BRIEFING("Morning Briefing")
+}
+
+@Entity(tableName = "scheduled_tasks")
+data class ScheduledTaskEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
-    val callerName: String,
-    val phoneNumber: String,
-    val isSavedContact: Boolean = false,
-    val direction: String = "INCOMING",
-    val handledBy: String = "USER",
-    val durationSec: Int = 0,
-    val transcriptSummary: String = "",
-    val timestamp: Long = System.currentTimeMillis()
+    val title: String,
+    val taskType: String = ScheduledTaskType.BIRTHDAY.name,
+    val target: String = "",
+    val payload: String = "",
+    val triggerAtMillis: Long,
+    val repeatDaily: Boolean = false,
+    val enabled: Boolean = true,
+    val lastRunAt: Long = 0L
 )
 
 @Dao
-interface CallRecordDao {
-    @Query("SELECT * FROM call_records ORDER BY timestamp DESC LIMIT 100")
-    fun observeAll(): Flow<List<CallRecord>>
+interface ScheduledTaskDao {
+    @Query("SELECT * FROM scheduled_tasks ORDER BY triggerAtMillis ASC")
+    fun observeAll(): Flow<List<ScheduledTaskEntity>>
+
+    @Query("SELECT * FROM scheduled_tasks WHERE enabled = 1 ORDER BY triggerAtMillis ASC")
+    suspend fun getAllEnabled(): List<ScheduledTaskEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(record: CallRecord): Long
+    suspend fun insert(task: ScheduledTaskEntity): Long
+
+    @Update
+    suspend fun update(task: ScheduledTaskEntity)
 
     @Delete
-    suspend fun delete(record: CallRecord)
-
-    @Query("DELETE FROM call_records")
-    suspend fun clearAll()
+    suspend fun delete(task: ScheduledTaskEntity)
 }
 
 @Database(
-    entities = [MemoryEntry::class, AutomationLog::class, CreatorVideo::class, CallRecord::class],
-    version = 4,
+    entities = [
+        MemoryEntry::class,
+        AutomationLog::class,
+        CreatorVideo::class,
+        ScheduledTaskEntity::class
+    ],
+    version = 6,
     exportSchema = false
 )
 abstract class MousomiDatabase : RoomDatabase() {
     abstract fun memoryDao(): MemoryDao
     abstract fun automationLogDao(): AutomationLogDao
     abstract fun creatorVideoDao(): CreatorVideoDao
-    abstract fun callRecordDao(): CallRecordDao
+    abstract fun scheduledTaskDao(): ScheduledTaskDao
 
     companion object {
         @Volatile
@@ -195,6 +210,32 @@ abstract class MousomiDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        title TEXT NOT NULL,
+                        taskType TEXT NOT NULL DEFAULT 'BIRTHDAY',
+                        target TEXT NOT NULL DEFAULT '',
+                        payload TEXT NOT NULL DEFAULT '',
+                        triggerAtMillis INTEGER NOT NULL,
+                        repeatDaily INTEGER NOT NULL DEFAULT 0,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        lastRunAt INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS call_records")
+            }
+        }
+
         fun getInstance(context: Context): MousomiDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -202,7 +243,7 @@ abstract class MousomiDatabase : RoomDatabase() {
                     MousomiDatabase::class.java,
                     "mousomi_memory_core.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }

@@ -60,13 +60,13 @@ object RoboticGuidePlanner {
                 GuideStep(
                     stepNumber = index + 1,
                     title = label.take(28),
-                    instruction = "Step ${index + 1}: Check \"$label\"",
+                    instruction = "Step ${index + 1}: Inspect \"$label\".",
                     targetLabel = label,
                     normalizedX = nx,
                     normalizedY = ny,
                     normalizedW = 0.28f,
                     normalizedH = 0.11f,
-                    accentHex = if (index == 0) "#00F5D4" else "#FF3366"
+                    accentHex = if (index % 2 == 0) "#00F5D4" else "#FF3366"
                 )
             }
         }
@@ -115,12 +115,8 @@ object RoboticGuidePlanner {
             return listOf(
                 GuideStep(
                     stepNumber = 1,
-                    title = if (isBn) "স্ক্রিন স্ক্যান প্রস্তুত" else "Screen Scan Ready",
-                    instruction = if (isBn) {
-                        "এই অংশে ট্যাপ করুন বা যেকোনো অ্যাপ খুলে IRIS-কে গাইড করতে বলুন।"
-                    } else {
-                        "Open any app or tap the highlighted zone for IRIS robotic guidance."
-                    },
+                    title = "Screen Scan Ready",
+                    instruction = "Open any app or tap the highlighted zone for IRIS robotic guidance.",
                     targetLabel = "Active Zone",
                     normalizedX = 0.5f,
                     normalizedY = 0.46f,
@@ -135,11 +131,7 @@ object RoboticGuidePlanner {
             GuideStep(
                 stepNumber = idx + 1,
                 title = node.label.take(26),
-                instruction = if (isBn) {
-                    "ধাপ ${idx + 1}: '${node.label}' অপশনটি দেখুন ও প্রয়োজনে ট্যাপ করুন।"
-                } else {
-                    "Step ${idx + 1}: Locate and tap '${node.label}'."
-                },
+                instruction = "Step ${idx + 1}: Locate and tap '${node.label}'.",
                 targetLabel = node.label,
                 normalizedX = (b.centerX() / safeW).coerceIn(0.08f, 0.92f),
                 normalizedY = (b.centerY() / safeH).coerceIn(0.08f, 0.92f),

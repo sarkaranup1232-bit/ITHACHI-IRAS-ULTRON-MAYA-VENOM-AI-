@@ -49,6 +49,8 @@ enum class HudSound(val label: String) {
     ROBOTIC_LOCK("Robotic Target Lock"),
     ROBOTIC_STEP("Robotic Arrow Step"),
     ROBOTIC_SCAN("Robotic Screen Scan"),
+    SCIENTIFIC_OPEN("Panel Unfold"),
+    APP_WARP_LAUNCH("App Launch"),
     API_ACTIVATED("API Key Activated"),
     ERROR_BUZZ("Alert Tone");
 
@@ -179,11 +181,16 @@ class SoundFxEngine(private val context: Context) {
                 .setBufferSizeInBytes(pcm.size * 2)
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                DiagnosticLogBuffer.recordWarn("SoundFxEngine", "AudioTrack failed to initialize (state=${track.state})")
+                return
+            }
             track.write(pcm, 0, pcm.size)
             track.setVolume(vol)
             track.play()
             Thread.sleep((pcm.size * 1000L / sampleRate) + 70L)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagnosticLogBuffer.recordWarn("SoundFxEngine", "AudioTrack playback error: ${e.message}")
         } finally {
             try {
                 track?.stop()
@@ -392,17 +399,24 @@ class SoundFxEngine(private val context: Context) {
 
         HudSound.MECHA_SHATTER -> {
             val rng = Random(42)
-            buildPcm(0.68) { t, dur ->
+            buildPcm(0.76) { t, dur ->
                 val p = t / dur
-                val impactEnv = exp(-t * 10.5) * (1.0 - exp(-t * 480.0))
-                val noise = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 8.2) * 0.42
+                val impactEnv = exp(-t * 9.5) * (1.0 - exp(-t * 520.0))
+                val noise = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 7.8) * 0.40
+                val crystalShards = listOf(0.02, 0.09, 0.17, 0.27).sumOf { mark ->
+                    if (t >= mark) {
+                        val dt = t - mark
+                        0.28 * (1.0 - exp(-dt * 260.0)) * exp(-dt * 22.0) *
+                            (warmTone(1480.0 + mark * 2600.0, dt) + 0.42 * sin(2.0 * PI * 3150.0 * dt))
+                    } else 0.0
+                }
                 val clang = impactEnv * (
-                    0.55 * warmTone(372.0, t) +
-                        0.38 * sin(2.0 * PI * 743.0 * t) +
-                        0.26 * sin(2.0 * PI * 1290.0 * t)
+                    0.54 * warmTone(340.0, t) +
+                        0.36 * sin(2.0 * PI * 695.0 * t) +
+                        0.24 * sin(2.0 * PI * 1240.0 * t)
                     )
-                val subDrop = (1.0 - exp(-t * 45.0)) * exp(-t * 3.4) * 0.56 * sin(2.0 * PI * (155.0 - 110.0 * p) * t)
-                (noise + clang + subDrop).coerceIn(-0.96, 0.96)
+                val subDrop = (1.0 - exp(-t * 48.0)) * exp(-t * 3.1) * 0.58 * sin(2.0 * PI * (145.0 - 102.0 * p) * t)
+                (noise + crystalShards + clang + subDrop).coerceIn(-0.96, 0.96)
             }
         }
 
@@ -499,6 +513,29 @@ class SoundFxEngine(private val context: Context) {
                 0.32 * (1.0 - exp(-dt * 180.0)) * exp(-dt * 12.0) * warmTone(1975.53, dt)
             } else 0.0
             (sweep + confirm).coerceIn(-0.95, 0.95)
+        }
+
+        // Clean scientific panel/hub magnetic unfold + telemetry chime
+        HudSound.SCIENTIFIC_OPEN -> buildPcm(0.26) { t, dur ->
+            val p = t / dur
+            val latch = (1.0 - exp(-t * 220.0)) * exp(-t * 30.0) * 0.34 * warmTone(1180.0, t)
+            val sweep = 0.28 * (1.0 - exp(-t * 110.0)) * exp(-t * 9.5) * warmTone(540.0 + 480.0 * p, t)
+            val snap = if (t >= 0.09) {
+                val dt = t - 0.09
+                0.26 * (1.0 - exp(-dt * 190.0)) * exp(-dt * 14.0) * warmTone(1480.0, dt)
+            } else 0.0
+            (latch + sweep + snap).coerceIn(-0.95, 0.95)
+        }
+
+        // Quantum latch + ascending harmonic warp for launching installed apps
+        HudSound.APP_WARP_LAUNCH -> buildPcm(0.32) { t, dur ->
+            val p = t / dur
+            val warp = 0.34 * sin(PI * p.coerceIn(0.0, 1.0)) * (warmTone(480.0 + 760.0 * p * p, t) + 0.35 * sin(2.0 * PI * (960.0 + 980.0 * p) * t))
+            val lock = if (t >= 0.14) {
+                val dt = t - 0.14
+                0.30 * (1.0 - exp(-dt * 160.0)) * exp(-dt * 10.5) * (warmTone(1046.5, dt) + 0.45 * warmTone(1567.98, dt))
+            } else 0.0
+            (warp + lock).coerceIn(-0.95, 0.95)
         }
 
         HudSound.API_ACTIVATED -> buildPcm(0.68) { t, _ ->

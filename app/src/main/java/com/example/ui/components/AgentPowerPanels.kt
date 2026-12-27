@@ -304,7 +304,7 @@ fun UltronRoutineSheetDialog(
                         Icon(Icons.Filled.Bolt, contentDescription = null, tint = UltronCyan)
                         Column {
                             Text("ULTRON ROUTINE ORCHESTRATOR", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = HudWhite)
-                            Text("এক ট্যাপে মাল্টি-স্টেপ অটোমেশন প্রোটোকল", style = MaterialTheme.typography.labelSmall, color = UltronCyan)
+                            Text("Multi-step automation protocols in one tap", style = MaterialTheme.typography.labelSmall, color = UltronCyan)
                         }
                     }
                     IconButton(onClick = onDismiss) {
@@ -333,7 +333,7 @@ fun UltronRoutineSheetDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text("${routine.titleEn} • ${routine.titleBn}", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = HudWhite)
+                                    Text(routine.titleEn, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = HudWhite)
                                     Text(routine.subtitle, style = MaterialTheme.typography.bodySmall, color = HudSilver)
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -440,7 +440,7 @@ fun VenomMacroSheetDialog(
                         Icon(Icons.Filled.SwipeDown, contentDescription = null, tint = VenomCrimson)
                         Column {
                             Text("VENOM MACRO EXECUTOR", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = HudWhite)
-                            Text("অ্যাক্সেসিবিলিটি দিয়ে নিরাপদ অটো-ট্যাপ/স্ক্রল চেইন", style = MaterialTheme.typography.labelSmall, color = VenomCrimson)
+                            Text("Safe Accessibility auto-tap and scroll chains", style = MaterialTheme.typography.labelSmall, color = VenomCrimson)
                         }
                     }
                     IconButton(onClick = onDismiss) {

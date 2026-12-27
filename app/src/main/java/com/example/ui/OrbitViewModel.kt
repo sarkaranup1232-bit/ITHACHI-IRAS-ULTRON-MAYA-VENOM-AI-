@@ -1,40 +1,60 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.MousomiDialerActivity
 import com.example.core.AgentEmotion
 import com.example.core.AgentMoodState
 import com.example.core.AgentPowerEngine
 import com.example.core.AgentPrompts
 import com.example.core.AgentSpecialistRouter
 import com.example.core.ApiKeyVerificationResult
+import com.example.core.AppIconPreset
+import com.example.core.AppIconSwitcher
+import com.example.core.AppLaunchResolution
+import com.example.core.AppLauncherEngine
+import com.example.core.AudioFocusPolicy
+import com.example.core.AutomationScheduler
 import com.example.core.SpecialistHandoff
 import com.example.core.BoostCycleResult
+import com.example.core.CallFocusAction
 import com.example.core.ContactSendCheck
+import com.example.core.DeviceInsightsCollector
 import com.example.core.DeviceTelemetry
+import com.example.core.DeviceTriggerEvent
+import com.example.core.DeviceTriggerMonitor
+import com.example.core.DiagnosticEvent
+import com.example.core.DiagnosticLogBuffer
 import com.example.core.EmotionAnalyzer
 import com.example.core.GeminiDirectClient
 import com.example.core.GroundedChunkLink
 import com.example.core.GuideStep
 import com.example.core.HudSound
+import com.example.core.InstalledAppEntry
 import com.example.core.ItachiAuditReport
+import com.example.core.MediaFocusAction
 import com.example.core.NetworkMonitor
+import com.example.core.OfflineCommandIntent
+import com.example.core.OfflineCommandParser
 import com.example.core.PermissionInspector
 import com.example.core.PermissionStatusItem
 import com.example.core.RoboticGuidePlanner
 import com.example.core.RoboticGuideSession
 import com.example.core.ContactMatch
+import com.example.core.SafeDeviceInsights
 import com.example.core.SearchCardEnricher
 import com.example.core.SearchIntelCard
 import com.example.core.SocialAutomationHub
 import com.example.core.SocialPlatform
 import com.example.core.SoundFxEngine
+import com.example.core.StepCounterMonitor
 import com.example.core.SystemController
 import com.example.core.UltronRoutineId
 import com.example.core.VenomCacheReport
@@ -44,9 +64,11 @@ import com.example.core.WeatherClient
 import com.example.core.WeatherSnapshot
 import com.example.data.AutonomyMode
 import com.example.data.AutomationLog
+import com.example.data.BackupArchiveManager
 import com.example.data.CreatorVideo
 import com.example.data.CreatorVideoStage
 import com.example.data.DisciplineMode
+import com.example.data.GreetingStyle
 import com.example.data.MemoryCategory
 import com.example.data.MemoryEntry
 import com.example.data.MemoryRepository
@@ -54,6 +76,9 @@ import com.example.data.MemorySaveResult
 import com.example.data.MousomiDatabase
 import com.example.data.OrbitPreferences
 import com.example.data.OrbitSettings
+import com.example.data.ScheduledTaskEntity
+import com.example.data.ScheduledTaskType
+import com.example.data.ThemeSurfacePreset
 import com.example.service.CapturedNotification
 import com.example.service.FloatingOrbService
 import com.example.service.FloatingOverlayEvent
@@ -188,7 +213,17 @@ data class OrbitUiState(
     val shatterBannerTitle: String = "ITACHI ACTIVATED",
     val shatterBannerSubtitle: String = "UNIFIED SYSTEM ONLINE",
     val boostHistory: List<BoostCycleResult> = emptyList(),
-    val statusNotice: String? = null
+    val statusNotice: String? = null,
+    val deviceInsights: SafeDeviceInsights = SafeDeviceInsights(),
+    val installedApps: List<InstalledAppEntry> = emptyList(),
+    val isDndOn: Boolean = false,
+    val ringerModeLabel: String = "RING",
+    val mediaVolumePercent: Int = 50,
+    val brightnessPercent: Int = 50,
+    val isWakeChimeActive: Boolean = false,
+    val isCorePaused: Boolean = false,
+    val replayBootNonce: Int = 0,
+    val openDiagnosticsNonce: Int = 0
 ) {
     val activeMoodState: AgentMoodState
         get() = agentMoods[settings.visualMode] ?: AgentMoodState()
@@ -200,10 +235,20 @@ data class OrbitUiState(
 class OrbitViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = OrbitPreferences(application)
     private val db = MousomiDatabase.getInstance(application)
-    val memoryRepository = MemoryRepository(db.memoryDao(), db.automationLogDao(), db.creatorVideoDao())
+    val memoryRepository = MemoryRepository(
+        db.memoryDao(),
+        db.automationLogDao(),
+        db.creatorVideoDao(),
+        db.scheduledTaskDao()
+    )
     val permissionInspector = PermissionInspector(application)
     val soundEngine = SoundFxEngine(application)
     val systemController = SystemController(application)
+    private val appLauncher = AppLauncherEngine(application)
+    val insightsCollector = DeviceInsightsCollector(application, appLauncher)
+    private val stepMonitor = StepCounterMonitor(application)
+    private var latestSteps: Int? = null
+    private val triggerMonitor = DeviceTriggerMonitor(application) { event -> handleDeviceTrigger(event) }
     private val geminiDirectClient = GeminiDirectClient(application)
     private val weatherClient = WeatherClient(application)
     private val networkMonitor = NetworkMonitor(application)
@@ -213,8 +258,10 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         onFinalTranscript = { transcript -> handleVoiceTranscript(transcript) },
         onErrorMessage = { message ->
             soundEngine.play(HudSound.ERROR_BUZZ)
+            DiagnosticLogBuffer.recordWarn("VoiceEngine", message)
             showNotice(message)
-        }
+        },
+        soundEngine = soundEngine
     )
 
     val allMemories: StateFlow<List<MemoryEntry>> = memoryRepository.allMemories
@@ -225,6 +272,11 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
 
     val creatorVideos: StateFlow<List<CreatorVideo>> = memoryRepository.creatorVideos
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val scheduledTasks: StateFlow<List<ScheduledTaskEntity>> = memoryRepository.scheduledTasks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val diagnosticEvents: StateFlow<List<DiagnosticEvent>> = DiagnosticLogBuffer.events
 
     val notifications: StateFlow<List<CapturedNotification>> = MousomiNotificationListener.notifications
     val floatingOrbActive: StateFlow<Boolean> = FloatingOrbService.isActive
@@ -270,6 +322,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             emotion = moodState.emotion,
             mayaRequiresApology = moodState.requiresApology,
             callSign = s.callSign,
+            voiceLocaleTag = s.voiceLocaleTag,
             autonomyLabel = s.autonomyMode.label,
             disciplineLabel = s.disciplineMode.label,
             quietMode = s.quietModeEnabled,
@@ -289,6 +342,15 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun localizedSpeech(en: String, bn: String, hi: String = en): String {
+        val tag = _uiState.value.settings.voiceLocaleTag.lowercase()
+        return when {
+            tag.startsWith("bn") -> bn
+            tag.startsWith("hi") -> hi
+            else -> en
+        }
+    }
+
     private fun createModel(modelName: String, level: ThinkingLevel, mode: CoreVisualMode): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
@@ -306,6 +368,10 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, mode)
 
     init {
+        DiagnosticLogBuffer.installUncaughtHandler(application)
+        DiagnosticLogBuffer.recordInfo("Core", "OrbitViewModel initialized")
+        stepMonitor.start { steps -> latestSteps = steps }
+        refreshDeviceInsights()
         viewModelScope.launch {
             preferences.settingsFlow.collect { settings ->
                 soundEngine.soundEnabled = settings.soundEnabled
@@ -313,10 +379,26 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                 voiceEngine.setUserGeminiApiKey(settings.geminiApiKey)
                 voiceEngine.setUserElevenLabsApiKey(settings.elevenLabsApiKey)
                 voiceEngine.setStrictCloudVoiceOnly(settings.strictCloudVoiceOnly)
+                voiceEngine.configurePlaybackPreferences(
+                    chimeBeforeTts = settings.playChimeBeforeTts,
+                    interruptOnNewCommand = settings.ttsInterruptOnNewCommand,
+                    speechRate = settings.ttsSpeechRate,
+                    speechPitch = settings.ttsSpeechPitch,
+                    audioFocusPolicy = AudioFocusPolicy(
+                        onIncomingCall = if (settings.callFocusStopAndRelease) CallFocusAction.STOP_AND_RELEASE else CallFocusAction.PAUSE,
+                        onMediaPlayback = if (settings.mediaFocusPause) MediaFocusAction.PAUSE else MediaFocusAction.DUCK
+                    )
+                )
+                triggerMonitor.updateRegistration(
+                    charger = settings.chargerTriggerEnabled,
+                    bluetooth = settings.bluetoothTriggerEnabled,
+                    shake = settings.shakeTriggerEnabled
+                )
                 _uiState.update { state ->
                     // Blank-First contract: do not inject pre-session greeting text on cold idle
                     state.copy(settings = settings)
                 }
+                scheduleActivationPrewarmIfNeeded(settings)
             }
         }
         viewModelScope.launch {
@@ -377,19 +459,12 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (prev != null && prev != online) {
-                    val isBn = _uiState.value.settings.voiceLocaleTag.startsWith("bn")
                     if (!online) {
                         soundEngine.play(HudSound.ERROR_BUZZ, haptic = true)
-                        showNotice(
-                            if (isBn) "ইন্টারনেট সংযোগ বিচ্ছিন্ন! লাইভ AI ও ভয়েসের জন্য নেটওয়ার্ক চালু করুন।"
-                            else "Internet disconnected — live AI & cloud voice paused."
-                        )
+                        showNotice("Internet disconnected — live AI & cloud voice paused.")
                     } else {
                         soundEngine.play(HudSound.BOOST_READY, haptic = true)
-                        showNotice(
-                            if (isBn) "ইন্টারনেট সংযোগ ফিরে এসেছে ($label)।"
-                            else "Internet reconnected ($label)."
-                        )
+                        showNotice("Internet reconnected ($label).")
                     }
                 }
             }
@@ -401,7 +476,20 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                     guardServiceActive = _uiState.value.settings.guardEnabled,
                     screenShareActive = _uiState.value.isScreenCaptureActive
                 )
-                _uiState.update { it.copy(telemetry = tel, permissions = perms) }
+                val dnd = systemController.isDoNotDisturbActive()
+                val ringer = systemController.getRingerModeLabel()
+                val vol = systemController.getMediaVolumePercent()
+                val brt = systemController.getCurrentBrightnessPercent()
+                _uiState.update {
+                    it.copy(
+                        telemetry = tel,
+                        permissions = perms,
+                        isDndOn = dnd,
+                        ringerModeLabel = ringer,
+                        mediaVolumePercent = vol,
+                        brightnessPercent = brt
+                    )
+                }
                 delay(3000L)
             }
         }
@@ -420,12 +508,11 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             weatherClient.fetchLiveWeather(cityQuery).onSuccess { snapshot ->
                 _uiState.update { it.copy(weather = snapshot) }
                 if (speakSummary) {
-                    val isBn = _uiState.value.settings.voiceLocaleTag.startsWith("bn")
-                    val text = if (isBn) {
-                        "স্যার, ${snapshot.locationLabel}-এর তাপমাত্রা ${snapshot.tempC}°C, ${snapshot.conditionBn}। বাতাস ${snapshot.windKmh} কিলোমিটার/ঘণ্টা এবং আর্দ্রতা ${snapshot.humidityPercent}%।"
-                    } else {
-                        "Sir, ${snapshot.locationLabel} is currently ${snapshot.tempC}°C with ${snapshot.conditionEn}, humidity ${snapshot.humidityPercent}%, wind ${snapshot.windKmh} km/h."
-                    }
+                    val text = localizedSpeech(
+                        en = "Sir, ${snapshot.locationLabel} is currently ${snapshot.tempC}°C with ${snapshot.conditionEn}, humidity ${snapshot.humidityPercent}%, wind ${snapshot.windKmh} km/h.",
+                        bn = "স্যার, ${snapshot.locationLabel}-এর তাপমাত্রা ${snapshot.tempC}°C, ${snapshot.conditionBn}। বাতাস ${snapshot.windKmh} কিলোমিটার/ঘণ্টা এবং আর্দ্রতা ${snapshot.humidityPercent}%।",
+                        hi = "सर, ${snapshot.locationLabel} में अभी तापमान ${snapshot.tempC} डिग्री सेल्सियस है, नमी ${snapshot.humidityPercent}% और हवा ${snapshot.windKmh} किलोमीटर प्रति घंटा है।"
+                    )
                     _uiState.update { it.copy(lastAiReply = text) }
                     if (_uiState.value.settings.autoSpeakTts && !_uiState.value.settings.quietModeEnabled) {
                         val s = _uiState.value.settings
@@ -467,17 +554,53 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModelFor(mode)) }
     }
 
+    private var activationPrewarmTriggered = false
+    private var startupCoreAnnounced = false
+
+    private fun scheduleActivationPrewarmIfNeeded(settings: OrbitSettings) {
+        if (activationPrewarmTriggered) return
+        activationPrewarmTriggered = true
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            delay(2500L)
+            voiceEngine.prewarmActivationClips(settings.voiceLocaleTag)
+        }
+    }
+
+    fun announceStartupCoreReady() {
+        if (startupCoreAnnounced) return
+        startupCoreAnnounced = true
+        val s = _uiState.value.settings
+        val mode = s.visualMode
+        val emotion = _uiState.value.agentMoods[mode]?.emotion ?: AgentEmotion.CALM
+        val phrase = mode.activatedPhraseFor(s.voiceLocaleTag)
+        soundEngine.play(HudSound.readyForMode(mode), haptic = true, volumeScale = 0.90f)
+        if (!s.hasVoiceApiKey) {
+            _uiState.update {
+                it.copy(
+                    lastAiReply = phrase,
+                    statusNotice = "${mode.displayName} core ready — add Gemini or ElevenLabs API key in Access Center to speak on activation."
+                )
+            }
+            return
+        }
+        if (!s.autoSpeakTts || s.quietModeEnabled || isInsideSleepWindow(s)) return
+        _uiState.update { it.copy(lastAiReply = phrase) }
+        voiceEngine.speak(
+            text = phrase,
+            mode = mode,
+            preferredLocaleTag = s.voiceLocaleTag,
+            preferElevenLabs = s.elevenLabsPreferred,
+            initialDelayMs = 80L,
+            emotion = emotion,
+            skipPreChime = true,
+            cacheKey = voiceEngine.activationCacheKey(mode, s.voiceLocaleTag, emotion)
+        )
+    }
+
     private fun handleVoiceTranscript(transcript: String) {
         val detectedMode = CoreVisualMode.detectFromTranscript(transcript)
-        val wordCount = transcript.trim().split(Regex("\\s+")).size
-        if (detectedMode != null && wordCount <= 4) {
+        if (detectedMode != null && CoreVisualMode.isPureActivationCommand(transcript)) {
             setVisualMode(detectedMode, triggerShatter = true, speakActivation = true)
-            val greeting = if (_uiState.value.settings.voiceLocaleTag.startsWith("bn")) {
-                detectedMode.activatedPhraseBn
-            } else {
-                detectedMode.activatedPhraseEn
-            }
-            _uiState.update { it.copy(lastAiReply = greeting) }
             return
         }
         if (detectedMode != null && detectedMode != _uiState.value.settings.visualMode) {
@@ -492,11 +615,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             ?: _uiState.value.settings.visualMode
 
         setVisualMode(parsed, triggerShatter = true, speakActivation = true)
-        val greeting = if (_uiState.value.settings.voiceLocaleTag.startsWith("bn")) {
-            parsed.activatedPhraseBn
-        } else {
-            parsed.activatedPhraseEn
-        }
+        val greeting = parsed.activatedPhraseFor(_uiState.value.settings.voiceLocaleTag)
         _uiState.update { it.copy(lastAiReply = greeting) }
 
         val words = commandText.orEmpty().trim().split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -719,6 +838,12 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                     emotion = activeMoodNow.emotion
                 )
             }
+            return
+        }
+
+        // 4. Deterministic Local / Offline Command Parser (App launching, Torch, Status, Alarms, SMS, Diagnostics)
+        val localIntent = OfflineCommandParser.parse(text)
+        if (localIntent != null && handleOfflineCommand(localIntent, text, mode)) {
             return
         }
 
@@ -971,10 +1096,10 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun analyzeImageWithIris(bitmap: Bitmap, question: String) {
         setVisualMode(CoreVisualMode.IRIS, triggerShatter = false, speakActivation = false)
-        val promptText = question.trim().ifBlank { "Describe this screenshot and highlight key UI controls in Bengali." }
+        val promptText = question.trim().ifBlank { "Explain this image step by step and highlight key UI controls or important details." }
         val visionPrompt = """
             $promptText
-            Also identify up to 2 key UI buttons, warnings, or focus targets on this image by appending coordinates at the very end using normalized 0.0-1.0 X and Y format:
+            Also identify 2 to 4 key UI elements, buttons, warnings, or focus areas in sequential order (Step 1, Step 2...) at the very end using normalized 0.0-1.0 X and Y format:
             [TARGET:Short Label|0.50|0.45]
         """.trimIndent()
         soundEngine.play(HudSound.ROBOTIC_SCAN, haptic = true)
@@ -1266,12 +1391,18 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             }
             "LOCK_SCREEN" -> {
                 success = systemController.lockScreenNow()
-                if (success) soundEngine.play(HudSound.LOCK_SCREEN, haptic = true)
+                if (success) {
+                    soundEngine.play(HudSound.LOCK_SCREEN, haptic = true)
+                    speakActivation("স্ক্রিন লক করা হয়েছে।", "Screen locked.")
+                }
                 "Lock Phone Screen"
             }
             "SCREENSHOT" -> {
                 success = systemController.takeScreenshotNow()
-                if (success) soundEngine.play(HudSound.IRIS_ACTIVATE, haptic = true)
+                if (success) {
+                    soundEngine.play(HudSound.IRIS_ACTIVATE, haptic = true)
+                    speakActivation("স্ক্রিনশট নেওয়া হয়েছে।", "Screenshot captured.")
+                }
                 "Take Screenshot"
             }
             "OPEN_OVERLAY" -> {
@@ -1284,16 +1415,49 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             "MODE_IRIS" -> { setVisualMode(CoreVisualMode.IRIS, true); "Switched to IRIS" }
             "MODE_MAYA" -> { setVisualMode(CoreVisualMode.MAYA, true); "Switched to MAYA" }
             "MODE_VENOM" -> { setVisualMode(CoreVisualMode.VENOM, true); "Switched to VENOM" }
-            "OPEN_CAMERA" -> { success = systemController.openCamera(); "Open Camera" }
-            "OPEN_YOUTUBE" -> { success = systemController.openYouTube(); "Open YouTube" }
-            "OPEN_INSTAGRAM" -> { success = SocialAutomationHub.openPlatform(getApplication(), SocialPlatform.INSTAGRAM); "Open Instagram" }
-            "OPEN_FACEBOOK" -> { success = SocialAutomationHub.openPlatform(getApplication(), SocialPlatform.FACEBOOK); "Open Facebook" }
+            "OPEN_CAMERA" -> {
+                success = systemController.openCamera()
+                if (success) speakActivation("ক্যামেরা খোলা হচ্ছে।", "Opening Camera.")
+                "Open Camera"
+            }
+            "OPEN_YOUTUBE" -> {
+                success = systemController.openYouTube()
+                if (success) speakActivation("ইউটিউব খোলা হচ্ছে।", "Opening YouTube.")
+                "Open YouTube"
+            }
+            "OPEN_INSTAGRAM" -> {
+                success = SocialAutomationHub.openPlatform(getApplication(), SocialPlatform.INSTAGRAM)
+                if (success) speakActivation("ইনস্টাগ্রাম খোলা হচ্ছে।", "Opening Instagram.")
+                "Open Instagram"
+            }
+            "OPEN_FACEBOOK" -> {
+                success = SocialAutomationHub.openPlatform(getApplication(), SocialPlatform.FACEBOOK)
+                if (success) speakActivation("ফেসবুক খোলা হচ্ছে।", "Opening Facebook.")
+                "Open Facebook"
+            }
             "LIKE_POST" -> {
                 success = SocialAutomationHub.tapLikeOnActiveScreen(systemController)
                 "Accessibility Like tap"
             }
-            "OPEN_DIALER" -> { launchDialerApp(); "Open MAYA Dialer" }
-            "OPEN_WHATSAPP" -> { success = systemController.openWhatsApp(); "Open WhatsApp" }
+            "OPEN_APP" -> {
+                success = launchAppByQuery(arg, postToComms = false)
+                "Open App: $arg"
+            }
+            "SEND_SMS" -> {
+                val parts = arg.split("|", limit = 2)
+                if (parts.size == 2) {
+                    sendSafeWhatsAppOrSms(parts[0].trim(), parts[1].trim(), useSms = true)
+                    "SMS verification: ${parts[0].trim()}"
+                } else {
+                    success = false
+                    "Specify recipient and message for SMS"
+                }
+            }
+            "OPEN_WHATSAPP" -> {
+                success = systemController.openWhatsApp()
+                if (success) speakActivation("হোয়াটসঅ্যাপ খোলা হচ্ছে।", "Opening WhatsApp.")
+                "Open WhatsApp"
+            }
             "OPEN_WHATSAPP_MSG" -> {
                 val parts = arg.split("|", limit = 2)
                 if (parts.size == 2) {
@@ -1301,15 +1465,40 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                     "Contact-verified WhatsApp check: ${parts[0].trim()}"
                 } else {
                     success = systemController.openWhatsApp(arg)
+                    if (success) speakActivation("হোয়াটসঅ্যাপ ড্রাফট প্রস্তুত।", "WhatsApp draft ready.")
                     "WhatsApp draft ready"
                 }
             }
-            "CALL" -> { success = systemController.openDialer(arg); "Dialer opened for $arg" }
-            "OPEN_WIFI" -> { success = systemController.openWifiSettings(); "Open Wi-Fi Settings" }
-            "OPEN_BT" -> { success = systemController.openBluetoothSettings(); "Open Bluetooth Settings" }
-            "OPEN_DISPLAY" -> { success = systemController.openDisplaySettings(); "Open Display Settings" }
-            "OPEN_BATTERY" -> { success = systemController.openBatterySettings(); "Open Battery Settings" }
-            "OPEN_SOUND" -> { success = systemController.openSoundSettings(); "Open Sound Settings" }
+            "CALL" -> {
+                success = systemController.openDialer(arg)
+                if (success) speakActivation("ফোন কল করার স্ক্রিন খোলা হয়েছে।", "Opening phone call screen.")
+                "Dialer opened for $arg"
+            }
+            "OPEN_WIFI" -> {
+                success = systemController.openWifiSettings()
+                if (success) speakActivation("ওয়াইফাই সেটিংস খোলা হচ্ছে।", "Opening Wi-Fi settings.")
+                "Open Wi-Fi Settings"
+            }
+            "OPEN_BT" -> {
+                success = systemController.openBluetoothSettings()
+                if (success) speakActivation("ব্লুটুথ সেটিংস খোলা হচ্ছে।", "Opening Bluetooth settings.")
+                "Open Bluetooth Settings"
+            }
+            "OPEN_DISPLAY" -> {
+                success = systemController.openDisplaySettings()
+                if (success) speakActivation("ডিসপ্লে সেটিংস খোলা হচ্ছে।", "Opening Display settings.")
+                "Open Display Settings"
+            }
+            "OPEN_BATTERY" -> {
+                success = systemController.openBatterySettings()
+                if (success) speakActivation("ব্যাটারি সেটিংস খোলা হচ্ছে।", "Opening Battery settings.")
+                "Open Battery Settings"
+            }
+            "OPEN_SOUND" -> {
+                success = systemController.openSoundSettings()
+                if (success) speakActivation("সাউন্ড সেটিংস খোলা হচ্ছে।", "Opening Sound settings.")
+                "Open Sound Settings"
+            }
             "A11Y_HOME" -> { success = systemController.performAccessibilityAction("HOME"); "Accessibility: Home" }
             "A11Y_BACK" -> { success = systemController.performAccessibilityAction("BACK"); "Accessibility: Back" }
             "A11Y_RECENTS" -> { success = systemController.performAccessibilityAction("RECENTS"); "Accessibility: Recents" }
@@ -1317,9 +1506,14 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             "SET_ALARM" -> {
                 val p = arg.split(":")
                 success = systemController.setAlarm(p.getOrNull(0)?.toIntOrNull() ?: 7, p.getOrNull(1)?.toIntOrNull() ?: 0)
+                if (success) speakActivation("অ্যালার্ম সেট করা হচ্ছে।", "Setting alarm.")
                 "Set alarm $arg"
             }
-            "SEARCH" -> { success = systemController.openBrowserSearch(arg); "Search: $arg" }
+            "SEARCH" -> {
+                success = systemController.openBrowserSearch(arg)
+                if (success) speakActivation("$arg সার্চ করা হচ্ছে।", "Searching $arg.")
+                "Search: $arg"
+            }
             else -> { success = false; "Unsupported action: $action" }
         }
         recordTaskTransition(taskId, summary, modeName, TaskState.VERIFYING)
@@ -1354,6 +1548,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startLiveMode() {
         val totalSeconds = _uiState.value.settings.liveSessionMinutes * 60
+        soundEngine.play(HudSound.WAKE_CHIME, haptic = true)
         _uiState.update { it.copy(isLiveModeActive = true, liveSecondsRemaining = totalSeconds) }
         startVoiceInput()
         liveTimerJob?.cancel()
@@ -1377,10 +1572,12 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isFocusActive) {
             focusTimerJob?.cancel()
             _uiState.update { it.copy(isFocusActive = false, focusSecondsRemaining = 1500) }
-            showNotice("ITACHI Focus session ended.")
+            soundEngine.play(HudSound.UI_TICK)
+            speakActivation("ইটাচি ফোকাস শিল্ড বন্ধ করা হয়েছে।", "ITACHI Focus shield ended.")
         } else {
             soundEngine.play(HudSound.ITACHI_ACTIVATE, haptic = true)
             _uiState.update { it.copy(isFocusActive = true, focusSecondsRemaining = 1500) }
+            speakActivation("ইটাচি ফোকাস শিল্ড চালু হয়েছে।", "ITACHI Focus shield activated.")
             focusTimerJob?.cancel()
             focusTimerJob = viewModelScope.launch {
                 while (isActive && _uiState.value.focusSecondsRemaining > 0) {
@@ -1389,7 +1586,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _uiState.update { it.copy(isFocusActive = false) }
                 soundEngine.play(HudSound.BOOST_READY, haptic = true)
-                showNotice("Focus session completed!")
+                speakActivation("ফোকাস সেশন সম্পন্ন হয়েছে।", "Focus session completed!")
             }
         }
     }
@@ -1526,24 +1723,33 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun auditionVoice(mode: CoreVisualMode) {
-        val sample = if (_uiState.value.settings.voiceLocaleTag.startsWith("bn")) {
-            mode.activatedPhraseBn
-        } else {
-            mode.activatedPhraseEn
-        }
+        val localeTag = _uiState.value.settings.voiceLocaleTag
+        val sample = mode.activatedPhraseFor(localeTag)
         val emotion = _uiState.value.agentMoods[mode]?.emotion ?: AgentEmotion.CALM
         voiceEngine.speak(
             text = sample,
             mode = mode,
-            preferredLocaleTag = _uiState.value.settings.voiceLocaleTag,
+            preferredLocaleTag = localeTag,
             preferElevenLabs = _uiState.value.settings.elevenLabsPreferred,
-            emotion = emotion
+            emotion = emotion,
+            skipPreChime = true,
+            cacheKey = voiceEngine.activationCacheKey(mode, localeTag, emotion)
         )
     }
 
     fun stopSpeech() = voiceEngine.stopSpeaking()
 
-    fun onBootStartSfx() = soundEngine.play(HudSound.STARTUP_ASSEMBLY, haptic = true)
+    fun onBootStartSfx() = soundEngine.play(HudSound.STARTUP_ASSEMBLY, haptic = true, volumeScale = 0.94f)
+
+    fun onBootMilestoneSfx(stage: Int) {
+        val mode = _uiState.value.settings.visualMode
+        when (stage) {
+            0, 1 -> soundEngine.play(HudSound.SCIENTIFIC_OPEN, haptic = false, volumeScale = 0.78f)
+            2 -> soundEngine.play(HudSound.ROBOTIC_LOCK, haptic = true, volumeScale = 0.84f)
+            3 -> soundEngine.play(HudSound.lockForMode(mode), haptic = true, volumeScale = 0.88f)
+            4 -> soundEngine.play(HudSound.impactForMode(mode), haptic = true, volumeScale = 0.85f)
+        }
+    }
 
     fun setVisualMode(
         mode: CoreVisualMode,
@@ -1552,28 +1758,35 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch { preferences.setVisualMode(mode) }
         if (!triggerShatter) {
-            soundEngine.play(HudSound.impactForMode(mode), haptic = true)
+            soundEngine.play(HudSound.impactForMode(mode), haptic = true, volumeScale = 0.86f)
         }
-        val isBn = _uiState.value.settings.voiceLocaleTag.startsWith("bn")
-        val phrase = if (isBn) mode.activatedPhraseBn else mode.activatedPhraseEn
+        val currentSettings = _uiState.value.settings
+        val localeTag = currentSettings.voiceLocaleTag
+        val phrase = mode.activatedPhraseFor(localeTag)
+        val awaitingApiKeyNotice = if (speakActivation && !currentSettings.hasVoiceApiKey) {
+            "${mode.displayName} activated — add Gemini or ElevenLabs API key in Access Center to hear activation voice."
+        } else null
         _uiState.update { state ->
             state.copy(
                 settings = state.settings.copy(visualMode = mode),
                 lastAiReply = if (speakActivation) phrase else state.lastAiReply,
+                statusNotice = awaitingApiKeyNotice ?: state.statusNotice,
                 shatterTriggerKey = if (triggerShatter) state.shatterTriggerKey + 1 else state.shatterTriggerKey,
                 shatterBannerTitle = "${mode.displayName} ACTIVATED",
                 shatterBannerSubtitle = "ANUP H4X FORUM • ${mode.roleTitle.uppercase()}"
             )
         }
         val emotionForMode = _uiState.value.agentMoods[mode]?.emotion ?: AgentEmotion.CALM
-        if (speakActivation && _uiState.value.settings.autoSpeakTts && !_uiState.value.settings.quietModeEnabled) {
+        if (speakActivation && currentSettings.hasVoiceApiKey && currentSettings.autoSpeakTts && !currentSettings.quietModeEnabled && !isInsideSleepWindow(currentSettings)) {
             voiceEngine.speak(
                 text = phrase,
                 mode = mode,
-                preferredLocaleTag = _uiState.value.settings.voiceLocaleTag,
-                preferElevenLabs = _uiState.value.settings.elevenLabsPreferred,
-                initialDelayMs = if (triggerShatter) 760L else 0L,
-                emotion = emotionForMode
+                preferredLocaleTag = localeTag,
+                preferElevenLabs = currentSettings.elevenLabsPreferred,
+                initialDelayMs = if (triggerShatter) 130L else 0L,
+                emotion = emotionForMode,
+                skipPreChime = true,
+                cacheKey = voiceEngine.activationCacheKey(mode, localeTag, emotionForMode)
             )
         }
         val s = _uiState.value.settings
@@ -1598,11 +1811,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         val toMode = handoff.toMode
         val fromEmotion = _uiState.value.agentMoods[fromMode]?.emotion ?: AgentEmotion.CALM
 
-        val handoffSystemLine = if (isBn) {
-            "অটো-হ্যান্ডঅফ: ${fromMode.displayName} → ${toMode.displayName} • ${handoff.taskLabelBn}"
-        } else {
-            "AUTO-HANDOFF: ${fromMode.displayName} → ${toMode.displayName} • ${handoff.taskLabelEn}"
-        }
+        val handoffSystemLine = "AUTO-HANDOFF: ${fromMode.displayName} → ${toMode.displayName} • ${handoff.taskLabelEn}"
 
         val addedMessages = buildList {
             if (includeUserBubble) {
@@ -1635,7 +1844,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        val shouldSpeak = s.autoSpeakTts && !s.quietModeEnabled
+        val shouldSpeak = s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled
         var switchedAndDispatched = false
         val performSwitchAndRun: () -> Unit = {
             if (!switchedAndDispatched) {
@@ -1698,14 +1907,14 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         )
         val granted = perms.count { it.isGranted }
         val tel = systemController.readTelemetry()
-        val report = if (_uiState.value.settings.voiceLocaleTag.startsWith("bn")) {
-            "স্যার, ইটাচি সিকিউরিটি শিল্ড আপডেট: ${granted}/${perms.size} পারমিশন সক্রিয়, ব্যাটারি ${tel.batteryPercent}% (${String.format(Locale.US, "%.1f", tel.batteryTempC)}°C) ও ফোকাস ${if (_uiState.value.isFocusActive) "চালু" else "বিরতিতে"}।"
-        } else {
-            "Sir, ITACHI Shield scan: ${granted}/${perms.size} permissions active, Battery ${tel.batteryPercent}% (${String.format(Locale.US, "%.1f", tel.batteryTempC)}°C), Focus ${if (_uiState.value.isFocusActive) "ARMED" else "STANDBY"}."
-        }
+        val report = localizedSpeech(
+            en = "Sir, ITACHI Shield scan: ${granted}/${perms.size} permissions active, Battery ${tel.batteryPercent}% (${String.format(Locale.US, "%.1f", tel.batteryTempC)}°C), Focus ${if (_uiState.value.isFocusActive) "ARMED" else "STANDBY"}.",
+            bn = "স্যার, ইটাচি সিকিউরিটি শিল্ড আপডেট: ${granted}/${perms.size} পারমিশন সক্রিয়, ব্যাটারি ${tel.batteryPercent}% (${String.format(Locale.US, "%.1f", tel.batteryTempC)}°C) ও ফোকাস ${if (_uiState.value.isFocusActive) "চালু" else "বিরতিতে"}।",
+            hi = "सर, इटाची सुरक्षा स्कैन पूरा: ${granted}/${perms.size} अनुमतियाँ सक्रिय, बैटरी ${tel.batteryPercent}% (${String.format(Locale.US, "%.1f", tel.batteryTempC)}°C), फोकस ${if (_uiState.value.isFocusActive) "सक्रिय" else "तैयार"}।"
+        )
         _uiState.update { it.copy(permissions = perms, lastAiReply = report) }
         val s = _uiState.value.settings
-        if (s.autoSpeakTts && !s.quietModeEnabled) {
+        if (s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled) {
             voiceEngine.speak(report, CoreVisualMode.ITACHI, s.voiceLocaleTag, s.elevenLabsPreferred)
         }
     }
@@ -1714,11 +1923,12 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         val result = systemController.runMemoryTrimCycle()
         val updated = systemController.readTelemetry()
         val thermalOk = updated.batteryTempC < 42f
-        val statusText = if (_uiState.value.settings.voiceLocaleTag.startsWith("bn")) {
-            "স্যার, ভেনম সিম্বায়োট ওভারড্রাইভ সম্পূর্ণ! RAM ${result.afterRamPercent}%, তাপমাত্রা ${String.format(Locale.US, "%.1f", updated.batteryTempC)}°C (${if (thermalOk) "নিরাপদ" else "উচ্চ তাপ"})."
-        } else {
-            "Sir, Venom Symbiote Overdrive locked! RAM ${result.afterRamPercent}%, thermal ${String.format(Locale.US, "%.1f", updated.batteryTempC)}°C."
-        }
+        val statusText = localizedSpeech(
+            en = "Sir, Venom Symbiote Overdrive locked! RAM ${result.afterRamPercent}%, thermal ${String.format(Locale.US, "%.1f", updated.batteryTempC)}°C.",
+            bn = "স্যার, ভেনম সিম্বায়োট ওভারড্রাইভ সম্পূর্ণ! RAM ${result.afterRamPercent}%, তাপমাত্রা ${String.format(Locale.US, "%.1f", updated.batteryTempC)}°C (${if (thermalOk) "নিরাপদ" else "উচ্চ তাপ"}).",
+            hi = "सर, वेनम सिम्बियोट ओवरड्राइव लॉक हो गया! रैम ${result.afterRamPercent}%, तापमान ${String.format(Locale.US, "%.1f", updated.batteryTempC)}°C।"
+        )
+        soundEngine.play(HudSound.VENOM_ACTIVATE, haptic = true, volumeScale = 0.94f)
         _uiState.update { state ->
             state.copy(
                 isBoosted = true,
@@ -1732,7 +1942,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         val s = _uiState.value.settings
-        if (s.autoSpeakTts && !s.quietModeEnabled) {
+        if (s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled) {
             voiceEngine.speak(statusText, CoreVisualMode.VENOM, s.voiceLocaleTag, s.elevenLabsPreferred)
         }
         viewModelScope.launch {
@@ -1758,36 +1968,50 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                 boostHistory = (listOf(result) + state.boostHistory).take(6)
             )
         }
+        soundEngine.play(HudSound.BOOST_READY, haptic = true, volumeScale = 0.92f)
+        speakActivation(
+            textBn = "${mode.displayName} বুস্ট চালু! র‍্যাম এখন ${result.afterRamPercent} শতাংশ এবং ব্যাটারি ${updated.batteryPercent} শতাংশ।",
+            textEn = "${mode.displayName} boost activated! RAM at ${result.afterRamPercent}%, Battery ${updated.batteryPercent}%.",
+            mode = mode,
+            delayMs = 320L
+        )
         viewModelScope.launch {
             memoryRepository.recordAutomation(mode.displayName, "Shatter Boost", "Memory trim ${result.beforeRamPercent}% → ${result.afterRamPercent}%", "EXECUTED")
         }
     }
 
-    fun onShatterImpactSfx() = soundEngine.play(
-        HudSound.impactForMode(_uiState.value.settings.visualMode),
-        haptic = true
-    )
+    fun onShatterImpactSfx() {
+        val mode = _uiState.value.settings.visualMode
+        soundEngine.play(HudSound.impactForMode(mode), haptic = true, volumeScale = 0.95f)
+        if (mode != CoreVisualMode.ULTRON) {
+            soundEngine.play(HudSound.MECHA_SHATTER, haptic = false, volumeScale = 0.70f)
+        }
+    }
 
     fun onArmorLockSfx() = soundEngine.play(
         HudSound.lockForMode(_uiState.value.settings.visualMode),
         haptic = true,
-        volumeScale = 0.62f
+        volumeScale = 0.86f
     )
 
     fun onShatterCompleteSfx() = soundEngine.play(
         HudSound.readyForMode(_uiState.value.settings.visualMode),
         haptic = false,
-        volumeScale = 0.52f
+        volumeScale = 0.78f
     )
 
     fun toggleTorch() = setTorch(!_uiState.value.isTorchOn)
 
     private fun setTorch(enable: Boolean) {
         systemController.setTorch(enable).onSuccess { on ->
-            soundEngine.play(HudSound.UI_TICK, haptic = true)
+            soundEngine.play(if (on) HudSound.BOOST_READY else HudSound.UI_TICK, haptic = true)
             _uiState.update { it.copy(isTorchOn = on) }
-            showNotice(if (on) "Flashlight ON" else "Flashlight OFF")
+            speakActivation(
+                textBn = if (on) "ফ্ল্যাশলাইট চালু করা হয়েছে।" else "ফ্ল্যাশলাইট বন্ধ করা হয়েছে।",
+                textEn = if (on) "Flashlight turned ON." else "Flashlight turned OFF."
+            )
         }.onFailure { err ->
+            soundEngine.play(HudSound.ERROR_BUZZ)
             showNotice(err.localizedMessage ?: "Flashlight unavailable.")
         }
     }
@@ -1803,6 +2027,9 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         if (next) {
             soundEngine.soundEnabled = true
             soundEngine.play(HudSound.UI_TICK)
+            speakActivation("সাউন্ড এবং ভয়েস ইফেক্ট চালু হয়েছে।", "Sound and voice effects enabled.", updateNoticeAndReply = false)
+        } else {
+            showNotice("Sound FX muted.")
         }
     }
 
@@ -1813,6 +2040,10 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoSpeak(enabled: Boolean) {
         viewModelScope.launch { preferences.setAutoSpeak(enabled) }
+        if (enabled) {
+            soundEngine.play(HudSound.UI_TICK)
+            speakActivation("অটো ভয়েস রিডআউট চালু করা হয়েছে।", "Auto voice readout enabled.", updateNoticeAndReply = false)
+        }
     }
 
     fun setElevenLabsPreferred(enabled: Boolean) {
@@ -1820,8 +2051,13 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setBorderLightEnabled(enabled: Boolean) {
-        soundEngine.play(HudSound.UI_TICK)
+        soundEngine.play(if (enabled) HudSound.BOOST_READY else HudSound.UI_TICK, haptic = true)
         viewModelScope.launch { preferences.setBorderLightEnabled(enabled) }
+        speakActivation(
+            textBn = if (enabled) "নিয়ন বর্ডার লাইট চালু হয়েছে।" else "নিয়ন বর্ডার লাইট বন্ধ করা হয়েছে।",
+            textEn = if (enabled) "Pulsing neon border light enabled." else "Pulsing neon border light disabled.",
+            updateNoticeAndReply = false
+        )
     }
 
     fun setVoiceLocale(tag: String) {
@@ -1840,11 +2076,11 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { preferences.setGeminiApiKey(cleaned) }
         if (cleaned.isNotBlank()) {
             showNotice("Verifying Gemini API key…")
-            verifyAndAnnounceGeminiKey(cleaned, speakVoiceTest = false)
+            verifyAndAnnounceGeminiKey(cleaned, speakVoiceTest = true)
         } else {
             _uiState.update { it.copy(geminiKeyVerified = null) }
             soundEngine.play(HudSound.UI_TICK)
-            showNotice("Gemini API key cleared (keyless Firebase AI remains active).")
+            showNotice("Gemini API key cleared — activation voice paused until an API key is added.")
         }
     }
 
@@ -1867,45 +2103,37 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun verifyAndAnnounceGeminiKey(apiKey: String, speakVoiceTest: Boolean) {
         val mode = _uiState.value.settings.visualMode
-        val isBn = _uiState.value.settings.voiceLocaleTag.startsWith("bn")
+        val localeTag = _uiState.value.settings.voiceLocaleTag
         viewModelScope.launch {
             when (val result = geminiDirectClient.verifyApiKey(apiKey)) {
                 is ApiKeyVerificationResult.Valid -> {
                     _uiState.update { it.copy(geminiKeyVerified = true) }
-                    soundEngine.play(HudSound.API_ACTIVATED, haptic = true)
-                    val okMsg = if (isBn) {
-                        "Gemini API সফলভাবে ভেরিফাই হয়েছে এবং সিস্টেম অ্যাক্টিভেটেড!"
-                    } else {
-                        "Gemini API verified and system activated (${result.modelsAvailable} models ready)!"
-                    }
-                    showNotice(okMsg)
-                    if (speakVoiceTest || (_uiState.value.settings.autoSpeakTts && !_uiState.value.settings.quietModeEnabled)) {
-                        val sample = if (isBn) mode.activatedPhraseBn else mode.activatedPhraseEn
+                    soundEngine.play(HudSound.API_ACTIVATED, haptic = true, volumeScale = 0.95f)
+                    showNotice("Gemini API verified! ${mode.displayName} activation voice unlocked (${result.modelsAvailable} models ready).")
+                    if ((speakVoiceTest || _uiState.value.settings.autoSpeakTts) && !_uiState.value.settings.quietModeEnabled) {
+                        val emotion = _uiState.value.agentMoods[mode]?.emotion ?: AgentEmotion.CALM
+                        val sample = mode.activatedPhraseFor(localeTag)
                         voiceEngine.speak(
                             text = sample,
                             mode = mode,
-                            preferredLocaleTag = _uiState.value.settings.voiceLocaleTag,
+                            preferredLocaleTag = localeTag,
                             preferElevenLabs = false,
                             initialDelayMs = 420L,
-                            emotion = _uiState.value.activeEmotion
+                            emotion = emotion,
+                            skipPreChime = true,
+                            cacheKey = voiceEngine.activationCacheKey(mode, localeTag, emotion)
                         )
                     }
                 }
                 is ApiKeyVerificationResult.Invalid -> {
                     _uiState.update { it.copy(geminiKeyVerified = false) }
                     soundEngine.play(HudSound.ERROR_BUZZ, haptic = true)
-                    showNotice(
-                        if (isBn) "অবৈধ Gemini API Key — ${result.reason}"
-                        else "Invalid Gemini API Key — ${result.reason}"
-                    )
+                    showNotice("Invalid Gemini API Key — ${result.reason}")
                 }
                 is ApiKeyVerificationResult.Offline -> {
                     _uiState.update { it.copy(geminiKeyVerified = false) }
                     soundEngine.play(HudSound.ERROR_BUZZ, haptic = true)
-                    showNotice(
-                        if (isBn) "ইন্টারনেট নেই — Gemini API যাচাই করা যায়নি।"
-                        else "Network offline — could not verify Gemini API key."
-                    )
+                    showNotice("Network offline — could not verify Gemini API key.")
                 }
             }
         }
@@ -1919,8 +2147,23 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             if (cleaned.isNotBlank()) preferences.setElevenLabsPreferred(true)
         }
         if (cleaned.isNotBlank()) {
-            soundEngine.play(HudSound.BOOST_READY, haptic = true)
-            showNotice("ElevenLabs HD API key saved and prioritized!")
+            val s = _uiState.value.settings
+            val mode = s.visualMode
+            soundEngine.play(HudSound.API_ACTIVATED, haptic = true, volumeScale = 0.95f)
+            showNotice("ElevenLabs HD API key saved — ${mode.displayName} activation voice unlocked!")
+            if (!s.quietModeEnabled) {
+                val emotion = _uiState.value.agentMoods[mode]?.emotion ?: AgentEmotion.CALM
+                voiceEngine.speak(
+                    text = mode.activatedPhraseFor(s.voiceLocaleTag),
+                    mode = mode,
+                    preferredLocaleTag = s.voiceLocaleTag,
+                    preferElevenLabs = true,
+                    initialDelayMs = 420L,
+                    emotion = emotion,
+                    skipPreChime = true,
+                    cacheKey = voiceEngine.activationCacheKey(mode, s.voiceLocaleTag, emotion)
+                )
+            }
         } else {
             soundEngine.play(HudSound.UI_TICK)
             showNotice("ElevenLabs API key cleared.")
@@ -1935,15 +2178,12 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         }
         soundEngine.play(HudSound.WAKE_CHIME, haptic = true)
         showNotice("Testing ElevenLabs HD Multilingual Voice for ${mode.displayName}…")
-        val sample = if (_uiState.value.settings.voiceLocaleTag.startsWith("bn")) {
-            mode.activatedPhraseBn
-        } else {
-            mode.activatedPhraseEn
-        }
+        val localeTag = _uiState.value.settings.voiceLocaleTag
+        val sample = mode.activatedPhraseFor(localeTag)
         voiceEngine.speak(
             text = sample,
             mode = mode,
-            preferredLocaleTag = _uiState.value.settings.voiceLocaleTag,
+            preferredLocaleTag = localeTag,
             preferElevenLabs = true,
             emotion = _uiState.value.activeEmotion
         )
@@ -1995,7 +2235,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             videos.take(8).joinToString("; ") { "${it.title} [${it.stage}, due=${it.dueDate.ifBlank { "unscheduled" }}]" }
         }
-        val prompt = "Give me a practical, honest 3-point Bengali creator daily brief based on my current pipeline ($pipelineText) and upload cadence every $cadence days. Highlight today's top bottleneck without inventing numbers."
+        val prompt = "Give me a practical, honest 3-point creator daily brief based on my current pipeline ($pipelineText) and upload cadence every $cadence days. Highlight today's top bottleneck without inventing numbers."
         setVisualMode(CoreVisualMode.MAYA, triggerShatter = false, speakActivation = false)
         sendCommand(prompt)
     }
@@ -2041,8 +2281,10 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         val s = _uiState.value.settings
         if (enabled) {
             OrbitGuardService.start(getApplication(), s.visualMode.displayName, s.backgroundWakeEnabled, s.voiceLocaleTag)
+            speakActivation("লাইভ গার্ড সার্ভিস চালু হয়েছে।", "Always-On Live Guard enabled.", updateNoticeAndReply = false)
         } else {
             OrbitGuardService.stop(getApplication())
+            speakActivation("লাইভ গার্ড সার্ভিস বন্ধ করা হয়েছে।", "Live Guard stopped.", updateNoticeAndReply = false)
         }
         refreshPermissions()
     }
@@ -2060,10 +2302,10 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         val s = _uiState.value.settings
         if (enabled) {
             OrbitGuardService.start(getApplication(), s.visualMode.displayName, true, s.voiceLocaleTag)
-            showNotice("Always-On Background Voice Wake enabled.")
+            speakActivation("ব্যাকগ্রাউন্ড ভয়েস ওয়েক চালু হয়েছে।", "Always-On Background Voice Wake enabled.")
         } else if (s.guardEnabled) {
             OrbitGuardService.start(getApplication(), s.visualMode.displayName, false, s.voiceLocaleTag)
-            showNotice("Background Voice Wake paused (Live Guard active).")
+            speakActivation("ব্যাকগ্রাউন্ড ভয়েস ওয়েক বিরতিতে রাখা হয়েছে।", "Background Voice Wake paused.")
         }
         refreshPermissions()
     }
@@ -2071,17 +2313,17 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
     fun setDryRunEnabled(enabled: Boolean) {
         soundEngine.play(HudSound.UI_TICK, haptic = true)
         viewModelScope.launch { preferences.setDryRunEnabled(enabled) }
-        showNotice(if (enabled) "Dry-Run Safety Mode enabled (actions preview only)." else "Dry-Run Mode disabled.")
+        speakActivation(
+            textBn = if (enabled) "ড্রাই-রান সেফটি মোড চালু হয়েছে।" else "ড্রাই-রান সেফটি মোড বন্ধ করা হয়েছে।",
+            textEn = if (enabled) "Dry-Run Safety Mode enabled." else "Dry-Run Safety Mode disabled.",
+            updateNoticeAndReply = false
+        )
     }
 
     fun runOpenSkydiveReadScreen() {
         val s = _uiState.value.settings
         if (s.dryRunEnabled) {
-            val preview = if (s.voiceLocaleTag.startsWith("bn")) {
-                "স্যার, Dry-Run চালু আছে—আমি এখন স্ক্রিন রিড অ্যাকশন প্রিভিউ করলাম।"
-            } else {
-                "Dry-Run ON: open-skydive would read the active screen text and UI nodes now."
-            }
+            val preview = "Dry-Run ON: open-skydive would read the active screen text and UI nodes now."
             _uiState.update { it.copy(lastAiReply = preview) }
             showNotice(preview)
             viewModelScope.launch {
@@ -2094,7 +2336,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             soundEngine.play(HudSound.IRIS_ACTIVATE, haptic = true)
             _uiState.update { it.copy(lastAiReply = summary) }
             if (s.autoSpeakTts && !s.quietModeEnabled) {
-                voiceEngine.speak(summary, s.visualMode, s.voiceLocaleTag, s.elevenLabsPreferred)
+                voiceEngine.speak(summary, s.visualMode, s.voiceLocaleTag, s.elevenLabsPreferred, skipPreChime = true)
             }
             showNotice("Screen read via open-skydive Accessibility engine.")
             viewModelScope.launch {
@@ -2118,7 +2360,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         val ok = systemController.scrollScreen("DOWN")
         if (ok) {
             soundEngine.play(HudSound.UI_TICK, haptic = true)
-            showNotice("Executed open-skydive scroll gesture.")
+            speakActivation("স্ক্রিন নিচে স্ক্রল করা হয়েছে।", "Scrolled down.", updateNoticeAndReply = false)
             viewModelScope.launch {
                 memoryRepository.recordAutomation("OPEN_SKYDIVE", "Scroll Demo", "SCROLL DOWN", "EXECUTED")
             }
@@ -2145,11 +2387,17 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                 emotionName = moodState.emotion.name,
                 requiresApology = moodState.requiresApology
             )
-            showNotice("System-wide Floating Border Light & Mini-Orb deployed.")
+            speakActivation(
+                textBn = "ফ্লোটিং মিনি অর্ব চালু করা হয়েছে।",
+                textEn = "Floating Mini-Orb deployed across apps."
+            )
         } else {
             soundEngine.play(HudSound.UI_TICK)
             FloatingOrbService.stop(getApplication())
-            showNotice("Floating Border Light & Mini-Orb closed.")
+            speakActivation(
+                textBn = "ফ্লোটিং মিনি অর্ব বন্ধ করা হয়েছে।",
+                textEn = "Floating Mini-Orb closed."
+            )
         }
         refreshPermissions()
     }
@@ -2260,6 +2508,26 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun playUiSound(sound: HudSound, haptic: Boolean = true) {
+        soundEngine.play(sound, haptic = haptic)
+    }
+
+    fun inspectVisualGuideStep(step: GuideStep, speak: Boolean = true) {
+        val s = _uiState.value.settings
+        soundEngine.play(HudSound.ROBOTIC_STEP, haptic = true)
+        _uiState.update { it.copy(statusNotice = "STEP ${step.stepNumber}: ${step.title}") }
+        if (speak && s.autoSpeakTts && !s.quietModeEnabled && !isInsideSleepWindow(s)) {
+            voiceEngine.speak(
+                text = step.instruction,
+                mode = CoreVisualMode.IRIS,
+                preferredLocaleTag = s.voiceLocaleTag,
+                preferElevenLabs = s.elevenLabsPreferred,
+                emotion = _uiState.value.agentMoods[CoreVisualMode.IRIS]?.emotion ?: AgentEmotion.CALM,
+                skipPreChime = true
+            )
+        }
+    }
+
     fun dismissRoboticGuide() {
         RoboticGuideOverlayService.stop(getApplication())
         soundEngine.play(HudSound.UI_TICK)
@@ -2292,7 +2560,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                 lastAiReply = summary
             )
         }
-        if (s.autoSpeakTts && !s.quietModeEnabled) {
+        if (s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled) {
             voiceEngine.speak(summary, CoreVisualMode.ITACHI, s.voiceLocaleTag, s.elevenLabsPreferred)
         }
         viewModelScope.launch {
@@ -2351,7 +2619,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                 statusNotice = "ULTRON executed ${routine.titleEn}."
             )
         }
-        if (s.autoSpeakTts && !s.quietModeEnabled && routine != UltronRoutineId.GAMING_OVERDRIVE) {
+        if (s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled && routine != UltronRoutineId.GAMING_OVERDRIVE) {
             voiceEngine.speak(summary, CoreVisualMode.ULTRON, s.voiceLocaleTag, s.elevenLabsPreferred)
         }
         viewModelScope.launch {
@@ -2398,7 +2666,7 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
             "Sir, VENOM safe cache sweep complete: removed $deleted temp files (${reclaimedKb} KB reclaimed)."
         }
         _uiState.update { it.copy(lastAiReply = msg, statusNotice = msg) }
-        if (s.autoSpeakTts && !s.quietModeEnabled) {
+        if (s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled) {
             voiceEngine.speak(msg, CoreVisualMode.VENOM, s.voiceLocaleTag, s.elevenLabsPreferred)
         }
         viewModelScope.launch {
@@ -2458,30 +2726,14 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
                 resultSummary
             )
             _uiState.update { it.copy(lastAiReply = resultSummary, statusNotice = resultSummary) }
-            if (s.autoSpeakTts && !s.quietModeEnabled) {
+            if (s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled) {
                 voiceEngine.speak(resultSummary, CoreVisualMode.VENOM, s.voiceLocaleTag, s.elevenLabsPreferred)
             }
             memoryRepository.recordAutomation("VENOM", preset.name, resultSummary, if (completed > 0) "EXECUTED" else "FAILED")
         }
     }
 
-    // ==================== LINKED MAYA DIALER & SOCIAL AUTOMATION HUB ====================
-
-    fun launchDialerApp() {
-        val ctx = getApplication<Application>()
-        val ok = runCatching {
-            val intent = Intent(ctx, MousomiDialerActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(intent)
-            true
-        }.getOrDefault(false)
-        if (ok) {
-            soundEngine.play(HudSound.MAYA_ACTIVATE, haptic = true)
-        } else {
-            showNotice("Could not launch MAYA Dialer.")
-        }
-    }
+    // ==================== SOCIAL AUTOMATION HUB ====================
 
     fun openSocialPlatform(platform: SocialPlatform) {
         val ok = SocialAutomationHub.openPlatform(getApplication(), platform)
@@ -2597,6 +2849,851 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ==================== EVI 1.0.4 WAKE DEMO, OFFLINE ENGINE, BACKUP, TRIGGERS & DIAGNOSTICS ====================
+
+    private fun isInsideSleepWindow(s: OrbitSettings): Boolean {
+        if (!s.sleepModeEnabled) return false
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        return if (s.sleepStartHour <= s.sleepEndHour) {
+            hour in s.sleepStartHour until s.sleepEndHour
+        } else {
+            hour >= s.sleepStartHour || hour < s.sleepEndHour
+        }
+    }
+
+    private fun handleOfflineCommand(
+        intent: OfflineCommandIntent,
+        rawText: String,
+        mode: CoreVisualMode
+    ): Boolean {
+        val s = _uiState.value.settings
+        val userMsg = CommsMessage(sender = MessageSender.USER, text = rawText, modeName = mode.displayName)
+        fun postConfirmation(replyText: String, speak: Boolean = true) {
+            _uiState.update { state ->
+                state.copy(
+                    aiState = AiCoreState.Success(replyText),
+                    activeRoutingPath = "LOCAL ENGINE",
+                    lastAiReply = replyText,
+                    messages = state.messages + userMsg + CommsMessage(
+                        sender = MessageSender.AI,
+                        text = replyText,
+                        modeName = mode.displayName
+                    )
+                )
+            }
+            if (speak && s.autoSpeakTts && !s.quietModeEnabled && !isInsideSleepWindow(s)) {
+                voiceEngine.speak(
+                    text = replyText,
+                    mode = mode,
+                    preferredLocaleTag = s.voiceLocaleTag,
+                    preferElevenLabs = s.elevenLabsPreferred,
+                    emotion = _uiState.value.activeEmotion,
+                    skipPreChime = true
+                )
+            }
+        }
+
+        return when (intent) {
+            is OfflineCommandIntent.OpenApp -> {
+                val ok = launchAppByQuery(intent.query, postToComms = true, rawCommand = rawText)
+                ok || true
+            }
+            is OfflineCommandIntent.SetTorch -> {
+                setTorch(intent.enable)
+                val reply = if (s.voiceLocaleTag.startsWith("bn")) {
+                    if (intent.enable) "ফ্ল্যাশলাইট চালু করা হয়েছে।" else "ফ্ল্যাশলাইট বন্ধ করা হয়েছে।"
+                } else {
+                    if (intent.enable) "Flashlight turned ON." else "Flashlight turned OFF."
+                }
+                postConfirmation(reply, speak = false)
+                true
+            }
+            is OfflineCommandIntent.SetAlarm -> {
+                val ok = systemController.setAlarm(intent.hour, intent.minute, intent.label)
+                val formatted = String.format(Locale.US, "%02d:%02d", intent.hour, intent.minute)
+                postConfirmation(
+                    if (ok) "Opening alarm setup for $formatted."
+                    else "Could not open Alarm Clock app."
+                )
+                true
+            }
+            is OfflineCommandIntent.DialNumber -> {
+                routeActionThroughSafetyEngine("CALL", intent.target, rawText, mode)
+                true
+            }
+            is OfflineCommandIntent.SendSms -> {
+                sendSafeWhatsAppOrSms(intent.target, intent.message, useSms = true)
+                postConfirmation("Preparing SMS draft for ${intent.target}.")
+                true
+            }
+            is OfflineCommandIntent.SetDnd -> {
+                val ok = systemController.setDoNotDisturb(intent.enable)
+                _uiState.update { it.copy(isDndOn = systemController.isDoNotDisturbActive()) }
+                postConfirmation(
+                    if (ok) "Do Not Disturb ${if (intent.enable) "enabled" else "disabled"}."
+                    else "Please grant Do Not Disturb access in Access Center first."
+                )
+                true
+            }
+            OfflineCommandIntent.OpenWifiSettings -> {
+                openSystemWifi()
+                postConfirmation("Opening Wi-Fi settings.", speak = false)
+                true
+            }
+            OfflineCommandIntent.OpenBluetoothSettings -> {
+                openSystemBluetooth()
+                postConfirmation("Opening Bluetooth settings.", speak = false)
+                true
+            }
+            OfflineCommandIntent.OpenSoundSettings -> {
+                val ok = systemController.openSoundSettings()
+                postConfirmation(if (ok) "Opening Sound settings." else "Sound settings unavailable.")
+                true
+            }
+            OfflineCommandIntent.OpenDisplaySettings -> {
+                val ok = systemController.openDisplaySettings()
+                postConfirmation(if (ok) "Opening Display settings." else "Display settings unavailable.")
+                true
+            }
+            is OfflineCommandIntent.AdjustVolume -> {
+                adjustMediaVolumeFromUi(intent.deltaSteps)
+                val pct = systemController.getMediaVolumePercent()
+                postConfirmation("Media volume set to $pct%.", speak = false)
+                true
+            }
+            OfflineCommandIntent.TakeScreenshot -> {
+                requestScreenshot()
+                postConfirmation("Screenshot request dispatched.", speak = false)
+                true
+            }
+            OfflineCommandIntent.ReadDeviceStatus -> {
+                val tel = systemController.readTelemetry()
+                val msg = if (s.voiceLocaleTag.startsWith("bn")) {
+                    "ব্যাটারি ${tel.batteryPercent}% (${String.format(Locale.US, "%.1f°C", tel.batteryTempC)}), র‍্যাম ${tel.ramPercent}% এবং স্টোরেজ ${tel.storagePercent}% ব্যবহৃত হচ্ছে।"
+                } else {
+                    "Battery ${tel.batteryPercent}% (${String.format(Locale.US, "%.1f°C", tel.batteryTempC)}), RAM ${tel.ramPercent}% used, Storage ${tel.storagePercent}% used, Network ${if (_uiState.value.isOnline) tel.networkLabel else "OFFLINE"}."
+                }
+                postConfirmation(msg)
+                true
+            }
+            OfflineCommandIntent.ReadInstalledAppsSummary -> {
+                refreshDeviceInsights()
+                val tel = systemController.readTelemetry()
+                val insights = _uiState.value.deviceInsights
+                val msg = DeviceInsightsCollector.buildSpokenPhoneAndAppReport(
+                    isBn = s.voiceLocaleTag.startsWith("bn"),
+                    telemetry = tel,
+                    insights = insights
+                )
+                postConfirmation(msg)
+                true
+            }
+            OfflineCommandIntent.TriggerMorningBriefing -> {
+                runMorningBriefing()
+                true
+            }
+            OfflineCommandIntent.OpenCamera -> {
+                openSystemCamera()
+                postConfirmation("Opening Camera.", speak = false)
+                true
+            }
+            OfflineCommandIntent.OpenDiagnostics -> {
+                _uiState.update { it.copy(openDiagnosticsNonce = it.openDiagnosticsNonce + 1) }
+                postConfirmation("Opening Bug Hunter & Diagnostics panel.", speak = false)
+                true
+            }
+            OfflineCommandIntent.RunMemoryBoost -> {
+                triggerShatterBoost()
+                true
+            }
+            OfflineCommandIntent.PerformLockScreen -> {
+                requestLockScreen()
+                true
+            }
+        }
+    }
+
+    fun launchAppByQuery(
+        query: String,
+        postToComms: Boolean = true,
+        rawCommand: String = "Open $query"
+    ): Boolean {
+        val mode = _uiState.value.settings.visualMode
+        val s = _uiState.value.settings
+        val resolution = appLauncher.resolveApp(query)
+        return when (resolution) {
+            is AppLaunchResolution.Found -> {
+                val launched = appLauncher.launchApp(resolution.app)
+                val msg = localizedSpeech(
+                    en = if (launched) "Opening ${resolution.app.appName}." else "Found ${resolution.app.appName} but failed to launch.",
+                    bn = if (launched) "${resolution.app.appName} খোলা হচ্ছে।" else "${resolution.app.appName} খোলা যায়নি।",
+                    hi = if (launched) "${resolution.app.appName} खोल रहे हैं।" else "${resolution.app.appName} नहीं खुल सका।"
+                )
+                val uiNotice = if (launched) "Opening ${resolution.app.appName}." else "Could not launch ${resolution.app.appName}."
+                DiagnosticLogBuffer.recordInfo("AppLauncher", "Resolved '$query' -> ${resolution.app.appName} (conf=${resolution.confidence})")
+                if (launched) soundEngine.play(HudSound.APP_WARP_LAUNCH, haptic = true) else soundEngine.play(HudSound.ERROR_BUZZ)
+                if (postToComms) {
+                    _uiState.update { st ->
+                        st.copy(
+                            lastAiReply = msg,
+                            aiState = AiCoreState.Success(msg),
+                            statusNotice = uiNotice,
+                            messages = st.messages +
+                                CommsMessage(sender = MessageSender.USER, text = rawCommand, modeName = mode.displayName) +
+                                CommsMessage(sender = MessageSender.AI, text = msg, modeName = mode.displayName)
+                        )
+                    }
+                } else {
+                    showNotice(uiNotice)
+                }
+                if (launched && s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled) {
+                    voiceEngine.speak(
+                        text = msg,
+                        mode = mode,
+                        preferredLocaleTag = s.voiceLocaleTag,
+                        preferElevenLabs = s.elevenLabsPreferred,
+                        emotion = _uiState.value.activeEmotion,
+                        skipPreChime = true
+                    )
+                }
+                viewModelScope.launch {
+                    memoryRepository.recordAutomation(mode.displayName, rawCommand, msg, if (launched) "EXECUTED" else "FAILED")
+                }
+                launched
+            }
+            is AppLaunchResolution.NotInstalled -> {
+                val sugText = if (resolution.suggestions.isNotEmpty()) {
+                    " Closest installed: ${resolution.suggestions.joinToString(", ") { it.appName }}."
+                } else ""
+                val msg = "App '$query' is not installed on this device.$sugText"
+                DiagnosticLogBuffer.recordWarn("AppLauncher", msg)
+                soundEngine.play(HudSound.ERROR_BUZZ)
+                if (postToComms) {
+                    _uiState.update { st ->
+                        st.copy(
+                            lastAiReply = msg,
+                            aiState = AiCoreState.Error(msg),
+                            statusNotice = msg,
+                            messages = st.messages +
+                                CommsMessage(sender = MessageSender.USER, text = rawCommand, modeName = mode.displayName) +
+                                CommsMessage(sender = MessageSender.AI, text = msg, modeName = mode.displayName, isError = true)
+                        )
+                    }
+                } else {
+                    showNotice(msg)
+                }
+                if (s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled) {
+                    voiceEngine.speak(
+                        text = msg,
+                        mode = mode,
+                        preferredLocaleTag = s.voiceLocaleTag,
+                        preferElevenLabs = s.elevenLabsPreferred,
+                        emotion = _uiState.value.activeEmotion,
+                        skipPreChime = true
+                    )
+                }
+                false
+            }
+        }
+    }
+
+    fun replayWakeUpDemo() {
+        val s = _uiState.value.settings
+        val mode = s.visualMode
+        val greeting = when (s.greetingStyle) {
+            GreetingStyle.FRIENDLY -> localizedSpeech(
+                en = "Hello ${s.callSign}, ${mode.displayName} is awake and ready to help.",
+                bn = "হ্যালো ${s.callSign}, ${mode.displayName} কোর প্রস্তুত। বলুন কীভাবে সাহায্য করতে পারি?",
+                hi = "नमस्ते ${s.callSign}, ${mode.displayName} कोर तैयार है। बताइए मैं कैसे मदद कर सकता हूँ?"
+            )
+            GreetingStyle.DIRECT -> "${s.callSign}, ${mode.displayName} online."
+            GreetingStyle.FORMAL -> "Greetings ${s.callSign}. ${mode.displayName} diagnostics nominal."
+            GreetingStyle.CUSTOM -> "Welcome back ${s.callSign}. ${mode.activatedPhraseFor(s.voiceLocaleTag)}"
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isWakeChimeActive = true,
+                    replayBootNonce = it.replayBootNonce + 1,
+                    lastAiReply = greeting,
+                    statusNotice = if (s.hasVoiceApiKey) {
+                        "Replaying ${mode.displayName} wake-up animation & voice."
+                    } else {
+                        "Wake-up animation & chime replayed — add API key in Access Center to speak on activation."
+                    }
+                )
+            }
+            soundEngine.play(HudSound.WAKE_CHIME, haptic = true, volumeScale = 0.94f)
+            if (s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled) {
+                voiceEngine.speak(
+                    text = greeting,
+                    mode = mode,
+                    preferredLocaleTag = s.voiceLocaleTag,
+                    preferElevenLabs = s.elevenLabsPreferred,
+                    initialDelayMs = 450L,
+                    emotion = _uiState.value.activeEmotion,
+                    skipPreChime = true
+                )
+            }
+            delay(1800L)
+            _uiState.update { it.copy(isWakeChimeActive = false) }
+        }
+    }
+
+    fun toggleCorePause() {
+        val next = !_uiState.value.isCorePaused
+        if (next) {
+            voiceEngine.stopSpeaking()
+            voiceEngine.stopListening()
+        }
+        soundEngine.play(HudSound.UI_TICK, haptic = true)
+        _uiState.update { it.copy(isCorePaused = next) }
+        speakActivation(
+            textBn = if (next) "কোর অ্যানিমেশন পজ করা হয়েছে।" else "কোর অ্যানিমেশন পুনরায় চালু হয়েছে।",
+            textEn = if (next) "Orb animation paused." else "Orb animation resumed.",
+            updateNoticeAndReply = false
+        )
+    }
+
+    private fun speakActivation(
+        textBn: String,
+        textEn: String,
+        mode: CoreVisualMode = _uiState.value.settings.visualMode,
+        delayMs: Long = 0L,
+        updateNoticeAndReply: Boolean = true,
+        textHi: String = textEn
+    ) {
+        val s = _uiState.value.settings
+        val spokenMsg = localizedSpeech(en = textEn, bn = textBn, hi = textHi)
+        val noticeLine = if (!s.hasVoiceApiKey) {
+            "$textEn (Add Gemini or ElevenLabs API key in Access Center for voice readout)"
+        } else textEn
+        if (updateNoticeAndReply) {
+            _uiState.update { it.copy(statusNotice = noticeLine, lastAiReply = spokenMsg) }
+        } else {
+            showNotice(noticeLine)
+        }
+        if (s.hasVoiceApiKey && s.autoSpeakTts && !s.quietModeEnabled && !isInsideSleepWindow(s)) {
+            voiceEngine.speak(
+                text = spokenMsg,
+                mode = mode,
+                preferredLocaleTag = s.voiceLocaleTag,
+                preferElevenLabs = s.elevenLabsPreferred,
+                initialDelayMs = delayMs,
+                emotion = _uiState.value.agentMoods[mode]?.emotion ?: AgentEmotion.CALM,
+                skipPreChime = true
+            )
+        }
+    }
+
+    fun refreshPhoneControlStates() {
+        val tel = systemController.readTelemetry()
+        val dnd = systemController.isDoNotDisturbActive()
+        val ringer = systemController.getRingerModeLabel()
+        val vol = systemController.getMediaVolumePercent()
+        val brt = systemController.getCurrentBrightnessPercent()
+        _uiState.update {
+            it.copy(
+                telemetry = tel,
+                isDndOn = dnd,
+                ringerModeLabel = ringer,
+                mediaVolumePercent = vol,
+                brightnessPercent = brt
+            )
+        }
+    }
+
+    fun refreshDeviceInsights() {
+        val apps = appLauncher.getInstalledLauncherApps()
+        val insights = insightsCollector.readInsights(latestSteps)
+        val dnd = systemController.isDoNotDisturbActive()
+        val ringer = systemController.getRingerModeLabel()
+        val vol = systemController.getMediaVolumePercent()
+        val brt = systemController.getCurrentBrightnessPercent()
+        _uiState.update {
+            it.copy(
+                deviceInsights = insights,
+                installedApps = apps,
+                isDndOn = dnd,
+                ringerModeLabel = ringer,
+                mediaVolumePercent = vol,
+                brightnessPercent = brt
+            )
+        }
+    }
+
+    fun toggleDndFromUi() {
+        systemController.toggleDoNotDisturb().onSuccess { enabled ->
+            soundEngine.play(if (enabled) HudSound.MECHA_LOCK else HudSound.UI_TICK, haptic = true)
+            _uiState.update { it.copy(isDndOn = enabled) }
+            speakActivation(
+                textBn = if (enabled) "ডু নট ডিস্টার্ব চালু হয়েছে।" else "ডু নট ডিস্টার্ব বন্ধ করা হয়েছে।",
+                textEn = if (enabled) "Do Not Disturb enabled." else "Do Not Disturb disabled."
+            )
+        }.onFailure {
+            soundEngine.play(HudSound.ERROR_BUZZ, haptic = true)
+            speakActivation(
+                textBn = "ডু নট ডিস্টার্ব পরিবর্তনের জন্য অনুগ্রহ করে পারমিশন দিন।",
+                textEn = "Please grant Do Not Disturb permission first."
+            )
+            permissionInspector.openDndPolicySettings()
+        }
+    }
+
+    fun toggleRingerFromUi() {
+        systemController.toggleRingerSilentOrNormal().onSuccess { label ->
+            soundEngine.play(HudSound.UI_TICK, haptic = true)
+            _uiState.update { it.copy(ringerModeLabel = label) }
+            val bnLabel = when (label) {
+                "VIBRATE" -> "ভাইব্রেট"
+                "SILENT" -> "সাইলেন্ট"
+                else -> "রিং"
+            }
+            speakActivation(
+                textBn = "রিঙ্গার মোড $bnLabel-এ সেট হয়েছে।",
+                textEn = "Ringer mode set to $label."
+            )
+        }.onFailure {
+            soundEngine.play(HudSound.ERROR_BUZZ, haptic = true)
+            speakActivation(
+                textBn = "রিঙ্গার পরিবর্তনের জন্য ডু নট ডিস্টার্ব পারমিশন দিন।",
+                textEn = "Grant Do Not Disturb permission to switch ringer mode."
+            )
+            permissionInspector.openDndPolicySettings()
+        }
+    }
+
+    fun adjustMediaVolumeFromUi(deltaSteps: Int) {
+        val pct = systemController.adjustMediaVolume(deltaSteps)
+        soundEngine.play(HudSound.UI_TICK, haptic = true)
+        _uiState.update { it.copy(mediaVolumePercent = pct) }
+        speakActivation(
+            textBn = "মিডিয়া ভলিউম $pct শতাংশ।",
+            textEn = "Media volume $pct percent.",
+            updateNoticeAndReply = false
+        )
+    }
+
+    fun cycleBrightnessFromUi() {
+        if (!permissionInspector.canWriteSystemSettings()) {
+            soundEngine.play(HudSound.ERROR_BUZZ, haptic = true)
+            speakActivation(
+                textBn = "ব্রাইটনেস কন্ট্রোলের জন্য Write Settings পারমিশন দিন।",
+                textEn = "Grant Write System Settings permission for brightness control."
+            )
+            permissionInspector.openWriteSettings()
+            return
+        }
+        val current = systemController.getCurrentBrightnessPercent()
+        val next = when {
+            current < 45 -> 65
+            current < 85 -> 100
+            else -> 30
+        }
+        if (systemController.setScreenBrightnessPercent(next)) {
+            soundEngine.play(HudSound.UI_TICK, haptic = true)
+            _uiState.update { it.copy(brightnessPercent = next) }
+            speakActivation(
+                textBn = "স্ক্রিন ব্রাইটনেস $next শতাংশ।",
+                textEn = "Screen brightness $next percent.",
+                updateNoticeAndReply = false
+            )
+        }
+    }
+
+    fun openSystemWifi() {
+        if (systemController.openWifiSettings()) {
+            soundEngine.play(HudSound.SCIENTIFIC_OPEN, haptic = true)
+            speakActivation("ওয়াইফাই সেটিংস খোলা হচ্ছে।", "Opening Wi-Fi settings.", updateNoticeAndReply = false)
+        }
+    }
+
+    fun openSystemBluetooth() {
+        if (systemController.openBluetoothSettings()) {
+            soundEngine.play(HudSound.SCIENTIFIC_OPEN, haptic = true)
+            speakActivation("ব্লুটুথ সেটিংস খোলা হচ্ছে।", "Opening Bluetooth settings.", updateNoticeAndReply = false)
+        }
+    }
+
+    fun openSystemAlarms() {
+        if (systemController.openClockAlarms()) {
+            soundEngine.play(HudSound.SCIENTIFIC_OPEN, haptic = true)
+            speakActivation("অ্যালার্ম অ্যাপ খোলা হচ্ছে।", "Opening Clock alarms.", updateNoticeAndReply = false)
+        }
+    }
+
+    fun openSystemCamera() {
+        if (systemController.openCamera()) {
+            soundEngine.play(HudSound.IRIS_ACTIVATE, haptic = true)
+            speakActivation("ক্যামেরা খোলা হচ্ছে।", "Opening Camera.", updateNoticeAndReply = false)
+        }
+    }
+
+    fun openSystemSettingsHome() {
+        if (systemController.openSystemSettingsHome()) {
+            soundEngine.play(HudSound.SCIENTIFIC_OPEN, haptic = true)
+            speakActivation("ফোন সেটিংস খোলা হচ্ছে।", "Opening phone settings.", updateNoticeAndReply = false)
+        }
+    }
+
+    fun launchInstalledApp(entry: InstalledAppEntry) {
+        val launched = appLauncher.launchApp(entry)
+        val mode = _uiState.value.settings.visualMode
+        if (launched) {
+            soundEngine.play(HudSound.APP_WARP_LAUNCH, haptic = true)
+            speakActivation(
+                textBn = "${entry.appName} খোলা হচ্ছে।",
+                textEn = "Opening ${entry.appName}.",
+                textHi = "${entry.appName} खोल रहे हैं।"
+            )
+        } else {
+            soundEngine.play(HudSound.ERROR_BUZZ, haptic = true)
+            showNotice("Could not launch ${entry.appName}.")
+        }
+        viewModelScope.launch {
+            memoryRepository.recordAutomation(
+                mode.displayName,
+                "App Hub: ${entry.appName}",
+                "Launched ${entry.appName}",
+                if (launched) "EXECUTED" else "FAILED"
+            )
+        }
+    }
+
+    fun speakPhoneAndAppInsights() {
+        refreshDeviceInsights()
+        val s = _uiState.value.settings
+        val tel = systemController.readTelemetry()
+        val insights = _uiState.value.deviceInsights
+        val report = DeviceInsightsCollector.buildSpokenPhoneAndAppReport(
+            isBn = s.voiceLocaleTag.startsWith("bn"),
+            telemetry = tel,
+            insights = insights
+        )
+        soundEngine.play(HudSound.IRIS_ACTIVATE, haptic = true)
+        _uiState.update { it.copy(lastAiReply = report, statusNotice = report) }
+        if (!s.quietModeEnabled) {
+            voiceEngine.speak(
+                text = report,
+                mode = s.visualMode,
+                preferredLocaleTag = s.voiceLocaleTag,
+                preferElevenLabs = s.elevenLabsPreferred,
+                emotion = _uiState.value.activeEmotion,
+                skipPreChime = true
+            )
+        }
+    }
+
+    fun runMorningBriefing() {
+        val s = _uiState.value.settings
+        val tel = systemController.readTelemetry()
+        val w = _uiState.value.weather
+        val tasksDue = scheduledTasks.value.count { it.enabled }
+        val insights = insightsCollector.readInsights(latestSteps)
+        val weatherPart = if (w.isLoaded) {
+            "Weather in ${w.locationLabel} is ${w.tempC}°C (${w.conditionEn})."
+        } else {
+            "Weather sync pending."
+        }
+        val stepPart = insights.stepCountToday?.let { "Steps today: $it." } ?: ""
+        val briefing = "Good morning ${s.callSign}. $weatherPart Battery is ${tel.batteryPercent}%. You have $tasksDue active scheduled task(s). $stepPart"
+        _uiState.update { st ->
+            st.copy(
+                deviceInsights = insights,
+                lastAiReply = briefing,
+                aiState = AiCoreState.Success(briefing),
+                messages = st.messages + CommsMessage(
+                    sender = MessageSender.AI,
+                    text = briefing,
+                    modeName = s.visualMode.displayName
+                )
+            )
+        }
+        if (s.autoSpeakTts && !s.quietModeEnabled && !isInsideSleepWindow(s)) {
+            voiceEngine.speak(briefing, s.visualMode, s.voiceLocaleTag, s.elevenLabsPreferred, emotion = _uiState.value.activeEmotion)
+        }
+    }
+
+    private fun handleDeviceTrigger(event: DeviceTriggerEvent) {
+        val s = _uiState.value.settings
+        val sleepSilent = isInsideSleepWindow(s)
+        when (event) {
+            is DeviceTriggerEvent.ChargerChanged -> {
+                val msg = if (event.connected) "Charger connected." else "Charger disconnected."
+                DiagnosticLogBuffer.recordInfo("Trigger", msg)
+                showNotice(msg)
+                if (s.autoSpeakTts && !s.quietModeEnabled && !sleepSilent) {
+                    voiceEngine.speak(msg, s.visualMode, s.voiceLocaleTag, s.elevenLabsPreferred)
+                }
+            }
+            is DeviceTriggerEvent.BluetoothChanged -> {
+                val msg = if (event.connected) {
+                    "Bluetooth connected: ${event.deviceName}"
+                } else {
+                    "Bluetooth disconnected: ${event.deviceName}"
+                }
+                DiagnosticLogBuffer.recordInfo("Trigger", msg)
+                showNotice(msg)
+                if (s.autoSpeakTts && !s.quietModeEnabled && !sleepSilent) {
+                    voiceEngine.speak(msg, s.visualMode, s.voiceLocaleTag, s.elevenLabsPreferred)
+                }
+            }
+            DeviceTriggerEvent.ShakeDetected -> {
+                DiagnosticLogBuffer.recordInfo("Trigger", "Shake gesture detected")
+                soundEngine.play(HudSound.WAKE_CHIME, haptic = true)
+                viewModelScope.launch {
+                    _uiState.update { it.copy(isWakeChimeActive = true) }
+                    delay(1200L)
+                    _uiState.update { it.copy(isWakeChimeActive = false) }
+                }
+                val hasMic = ContextCompat.checkSelfPermission(
+                    getApplication(),
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasMic) {
+                    startVoiceInput()
+                } else {
+                    showNotice("Shake detected — grant Microphone permission for hands-free voice.")
+                }
+            }
+        }
+    }
+
+    fun createScheduledTask(
+        title: String,
+        type: ScheduledTaskType,
+        target: String,
+        payload: String,
+        delayMinutes: Int,
+        repeatDaily: Boolean
+    ) {
+        viewModelScope.launch {
+            val triggerAt = System.currentTimeMillis() + delayMinutes.coerceAtLeast(1) * 60_000L
+            val entity = ScheduledTaskEntity(
+                title = title,
+                taskType = type.name,
+                target = target,
+                payload = payload,
+                triggerAtMillis = triggerAt,
+                repeatDaily = repeatDaily,
+                enabled = true
+            )
+            val savedId = memoryRepository.saveScheduledTask(entity)
+            val saved = entity.copy(id = savedId)
+            AutomationScheduler.scheduleTask(getApplication(), saved)
+            soundEngine.play(HudSound.AI_COMPLETE, haptic = true)
+            showNotice("Scheduled '${saved.title}' in $delayMinutes min.")
+        }
+    }
+
+    fun toggleScheduledTask(task: ScheduledTaskEntity) {
+        viewModelScope.launch {
+            val nextEnabled = !task.enabled
+            memoryRepository.toggleScheduledTask(task)
+            if (nextEnabled) {
+                AutomationScheduler.scheduleTask(getApplication(), task.copy(enabled = true))
+            } else {
+                AutomationScheduler.cancelTask(getApplication(), task.id)
+            }
+        }
+    }
+
+    fun deleteScheduledTask(task: ScheduledTaskEntity) {
+        viewModelScope.launch {
+            AutomationScheduler.cancelTask(getApplication(), task.id)
+            memoryRepository.deleteScheduledTask(task)
+            showNotice("Scheduled task removed.")
+        }
+    }
+
+    fun exportBackupZip(uri: Uri, passphrase: String) {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = BackupArchiveManager.exportZipBytes(
+                    memories = allMemories.value,
+                    videos = creatorVideos.value,
+                    tasks = scheduledTasks.value,
+                    passphrase = passphrase
+                )
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                } ?: error("Cannot open destination URI")
+                bytes.size
+            }.onSuccess { sizeBytes ->
+                soundEngine.play(HudSound.AI_COMPLETE, haptic = true)
+                DiagnosticLogBuffer.recordInfo("Backup", "Exported ZIP backup (${sizeBytes / 1024} KB)")
+                showNotice("ZIP backup saved (${(sizeBytes / 1024).coerceAtLeast(1)} KB).")
+            }.onFailure { err ->
+                soundEngine.play(HudSound.ERROR_BUZZ)
+                DiagnosticLogBuffer.recordError("Backup", "ZIP export failed", err)
+                showNotice("Backup export failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun importBackupZip(uri: Uri, passphrase: String) {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Cannot read backup URI")
+                val parsed = BackupArchiveManager.parseZipBytes(bytes, passphrase)
+                val memCount = memoryRepository.importMemories(parsed.memories)
+                var vidCount = 0
+                parsed.videos.forEach { v ->
+                    val stage = runCatching { CreatorVideoStage.valueOf(v.stage) }.getOrDefault(CreatorVideoStage.IDEA)
+                    memoryRepository.saveCreatorVideo(v.title, v.sponsor, v.dueDate, v.notes, stage)
+                    vidCount++
+                }
+                var taskCount = 0
+                parsed.tasks.forEach { t ->
+                    val type = runCatching { ScheduledTaskType.valueOf(t.taskType) }.getOrDefault(ScheduledTaskType.BIRTHDAY)
+                    val entity = ScheduledTaskEntity(
+                        title = t.title,
+                        taskType = type.name,
+                        target = t.target,
+                        payload = t.payload,
+                        triggerAtMillis = t.triggerAtMillis,
+                        repeatDaily = t.repeatDaily,
+                        enabled = t.enabled
+                    )
+                    val savedId = memoryRepository.saveScheduledTask(entity)
+                    val saved = entity.copy(id = savedId)
+                    if (saved.enabled && saved.triggerAtMillis > System.currentTimeMillis()) {
+                        AutomationScheduler.scheduleTask(getApplication(), saved)
+                    }
+                    taskCount++
+                }
+                Triple(memCount, vidCount, taskCount)
+            }.onSuccess { (m, v, t) ->
+                soundEngine.play(HudSound.BOOST_READY, haptic = true)
+                DiagnosticLogBuffer.recordInfo("Backup", "Restored $m memories, $v videos, $t tasks")
+                showNotice("Restored $m memories, $v videos, $t tasks.")
+            }.onFailure { err ->
+                soundEngine.play(HudSound.ERROR_BUZZ)
+                DiagnosticLogBuffer.recordError("Backup", "ZIP import failed", err)
+                showNotice("Backup restore failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun clearAppCache() {
+        val freed = DiagnosticLogBuffer.clearAppCache(getApplication())
+        soundEngine.play(HudSound.UI_TICK, haptic = true)
+        showNotice("Cleared ${freed / 1024} KB app cache.")
+    }
+
+    fun resetTtsQueue() {
+        voiceEngine.resetQueue()
+        soundEngine.play(HudSound.UI_TICK)
+        showNotice("TTS speech queue and audio focus reset.")
+    }
+
+    fun buildDiagnosticsText(): String = DiagnosticLogBuffer.buildExportReport()
+
+    fun clearDiagnostics() {
+        DiagnosticLogBuffer.clearBuffer()
+        showNotice("Diagnostic buffer cleared.")
+    }
+
+    fun setGreetingStyle(style: GreetingStyle) {
+        soundEngine.play(HudSound.UI_TICK)
+        viewModelScope.launch { preferences.setGreetingStyle(style) }
+    }
+
+    fun setPlayChimeBeforeTts(enabled: Boolean) {
+        soundEngine.play(HudSound.UI_TICK)
+        viewModelScope.launch { preferences.setPlayChimeBeforeTts(enabled) }
+    }
+
+    fun setTtsInterruptOnNewCommand(enabled: Boolean) {
+        soundEngine.play(HudSound.UI_TICK)
+        viewModelScope.launch { preferences.setTtsInterruptOnNewCommand(enabled) }
+    }
+
+    fun setTtsSpeechRate(rate: Float) {
+        viewModelScope.launch { preferences.setTtsSpeechRate(rate) }
+    }
+
+    fun setTtsSpeechPitch(pitch: Float) {
+        viewModelScope.launch { preferences.setTtsSpeechPitch(pitch) }
+    }
+
+    fun setCallFocusStopAndRelease(enabled: Boolean) {
+        soundEngine.play(HudSound.UI_TICK)
+        viewModelScope.launch { preferences.setCallFocusStopAndRelease(enabled) }
+    }
+
+    fun setMediaFocusPause(pause: Boolean) {
+        soundEngine.play(HudSound.UI_TICK)
+        viewModelScope.launch { preferences.setMediaFocusPause(pause) }
+    }
+
+    fun setWaveformControls(sizeDp: Float, strokeDp: Float, speed: Float) {
+        viewModelScope.launch { preferences.setWaveformControls(sizeDp, strokeDp, speed) }
+    }
+
+    fun setThemeSurfacePreset(preset: ThemeSurfacePreset) {
+        soundEngine.play(HudSound.UI_TICK, haptic = true)
+        viewModelScope.launch { preferences.setThemeSurfacePreset(preset) }
+        speakActivation(
+            textBn = "${preset.label} থিম চালু হয়েছে।",
+            textEn = "Theme preset set to ${preset.label}.",
+            updateNoticeAndReply = false
+        )
+    }
+
+    fun setAppIconPreset(preset: AppIconPreset) {
+        val ok = AppIconSwitcher.applyPreset(getApplication(), preset)
+        if (ok) {
+            soundEngine.play(HudSound.BOOST_READY, haptic = true)
+            viewModelScope.launch { preferences.setAppIconPreset(preset.id) }
+            speakActivation(
+                textBn = "অ্যাপ আইকন ${preset.label}-এ পরিবর্তন করা হয়েছে।",
+                textEn = "Launcher icon switched to ${preset.label}.",
+                updateNoticeAndReply = false
+            )
+        } else {
+            showNotice("Could not switch launcher icon.")
+        }
+    }
+
+    fun setAutomationTriggers(charger: Boolean, bluetooth: Boolean, shake: Boolean) {
+        soundEngine.play(HudSound.UI_TICK)
+        viewModelScope.launch { preferences.setAutomationTriggers(charger, bluetooth, shake) }
+    }
+
+    fun setSleepMode(enabled: Boolean, startHour: Int, endHour: Int, repeatCall: Boolean) {
+        soundEngine.play(HudSound.UI_TICK)
+        viewModelScope.launch { preferences.setSleepMode(enabled, startHour, endHour, repeatCall) }
+        speakActivation(
+            textBn = if (enabled) "স্লিপ মোড চালু হয়েছে।" else "স্লিপ মোড বন্ধ করা হয়েছে।",
+            textEn = if (enabled) "Sleep Mode enabled ($startHour:00–$endHour:00)." else "Sleep Mode disabled.",
+            updateNoticeAndReply = false
+        )
+    }
+
+    fun setDrivingMode(enabled: Boolean, autoReply: String) {
+        soundEngine.play(HudSound.UI_TICK)
+        viewModelScope.launch { preferences.setDrivingMode(enabled, autoReply) }
+        speakActivation(
+            textBn = if (enabled) "ড্রাইভিং মোড চালু হয়েছে।" else "ড্রাইভিং মোড বন্ধ করা হয়েছে।",
+            textEn = if (enabled) "Driving Mode enabled." else "Driving Mode disabled.",
+            updateNoticeAndReply = false
+        )
+    }
+
+    fun setAccessPin(pin: String) {
+        soundEngine.play(HudSound.UI_TICK, haptic = true)
+        viewModelScope.launch { preferences.setAccessPin(pin) }
+        showNotice(if (pin.isBlank()) "Access PIN cleared." else "Access PIN updated.")
+    }
+
+    fun verifyAccessPin(pin: String): Boolean {
+        val hash = _uiState.value.settings.accessPinHash
+        if (hash.isBlank()) return true
+        return OrbitPreferences.hashPin(pin) == hash
+    }
+
     fun openExternalUrl(url: String) {
         if (!systemController.openBrowserUrl(url)) {
             showNotice("Could not open link.")
@@ -2617,6 +3714,8 @@ class OrbitViewModel(application: Application) : AndroidViewModel(application) {
         liveTimerJob?.cancel()
         focusTimerJob?.cancel()
         networkMonitor.stop()
+        triggerMonitor.release()
+        stepMonitor.stop()
         RoboticGuideOverlayService.stop(getApplication())
         voiceEngine.release()
         soundEngine.release()

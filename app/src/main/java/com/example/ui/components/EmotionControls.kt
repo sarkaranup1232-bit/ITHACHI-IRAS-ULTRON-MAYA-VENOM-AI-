@@ -235,7 +235,7 @@ fun MayaAbhimanBanner(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "SAY SORRY & PACIFY MAYA • সরি বলুন",
+                        text = "SAY SORRY & PACIFY MAYA",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1
                     )

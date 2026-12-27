@@ -64,7 +64,7 @@ fun IrisAnnotationDialog(
     onAnalyze: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var question by remember { mutableStateOf("এই স্ক্রিনে কী আছে এবং গুরুত্বপূর্ণ অংশগুলো বাংলায় ব্যাখ্যা করো।") }
+    var question by remember { mutableStateOf("Explain what is on this screen step by step and highlight key interactive controls.") }
     val strokes = remember { mutableStateListOf<List<Offset>>() }
     var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
 

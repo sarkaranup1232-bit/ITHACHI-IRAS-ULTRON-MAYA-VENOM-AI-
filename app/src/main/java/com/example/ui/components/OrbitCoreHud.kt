@@ -65,19 +65,24 @@ fun OrbitCoreHud(
     isSpeaking: Boolean,
     isBoosted: Boolean,
     isDeepPath: Boolean = false,
+    isWakeChime: Boolean = false,
+    isPaused: Boolean = false,
+    isError: Boolean = false,
     reducedMotion: Boolean = false,
+    waveformStrokeDp: Float = 3.5f,
+    waveformSpeed: Float = 1.0f,
     audioLevel: Float,
     onCoreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val accents = LocalHudAccents.current
     val primaryColor by animateColorAsState(
-        targetValue = accents.primaryGlow,
+        targetValue = if (isError) Color(0xFFFF4D5A) else accents.primaryGlow,
         animationSpec = tween(420),
         label = "orb_primary"
     )
     val secondaryColor by animateColorAsState(
-        targetValue = accents.secondaryGlow,
+        targetValue = if (isWakeChime) Color(0xFF66FFE3) else accents.secondaryGlow,
         animationSpec = tween(420),
         label = "orb_secondary"
     )
@@ -90,6 +95,8 @@ fun OrbitCoreHud(
     )
 
     val baseSpeedFactor = when {
+        isPaused -> 2.4f
+        isWakeChime -> 0.50f
         isBoosted -> 0.44f
         isThinking -> 0.52f
         isListening -> 0.68f
@@ -101,14 +108,14 @@ fun OrbitCoreHud(
         mode == CoreVisualMode.MAYA -> 1.18f
         else -> 1f
     }
-    val speedFactor = (baseSpeedFactor / accents.emotionSpeedMultiplier.coerceAtLeast(0.5f)).coerceIn(0.28f, 2.2f)
+    val speedFactor = (baseSpeedFactor / (accents.emotionSpeedMultiplier * waveformSpeed).coerceAtLeast(0.45f)).coerceIn(0.25f, 2.5f)
 
     val infinite = rememberInfiniteTransition(label = "mousomi_orb")
     val ringRotation by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween((14000 * speedFactor).toInt().coerceAtLeast(2600), easing = LinearEasing),
+            animation = tween((14000 * speedFactor).toInt().coerceAtLeast(2200), easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "ring_rotation"
@@ -208,6 +215,9 @@ fun OrbitCoreHud(
                     val rad = Math.toRadians(deg.toDouble())
                     val harmonic = (sin(rad * 4.0 + Math.toRadians(effectiveSpin.toDouble())) * 0.5 + 0.5).toFloat()
                     val amp = when {
+                        isPaused -> 0.05f
+                        isWakeChime -> 0.42f + harmonic * 0.58f
+                        isError -> 0.35f + harmonic * 0.55f
                         isListening -> 0.25f + smoothLevel * 0.98f * (0.4f + harmonic * 0.6f)
                         isSpeaking -> 0.32f + harmonic * 0.64f
                         isThinking -> 0.24f + harmonic * 0.44f
@@ -216,8 +226,8 @@ fun OrbitCoreHud(
                     }
                     val len = maxR * 0.105f * amp
                     drawLine(
-                        color = if (i % 4 == 0) secondaryColor.copy(alpha = 0.95f)
-                        else primaryColor.copy(alpha = 0.74f),
+                        color = if (i % 4 == 0) secondaryColor.copy(alpha = if (isPaused) 0.45f else 0.95f)
+                        else primaryColor.copy(alpha = if (isPaused) 0.35f else 0.74f),
                         start = Offset(
                             center.x + (cos(rad) * waveBase).toFloat(),
                             center.y + (sin(rad) * waveBase).toFloat()
@@ -226,7 +236,7 @@ fun OrbitCoreHud(
                             center.x + (cos(rad) * (waveBase + len)).toFloat(),
                             center.y + (sin(rad) * (waveBase + len)).toFloat()
                         ),
-                        strokeWidth = if (mode == CoreVisualMode.ULTRON) 4.2f else 3.0f,
+                        strokeWidth = waveformStrokeDp.coerceIn(1.5f, 8f) * if (mode == CoreVisualMode.ULTRON) 1.2f else 1f,
                         cap = if (mode == CoreVisualMode.ULTRON) StrokeCap.Square else StrokeCap.Round
                     )
                 }

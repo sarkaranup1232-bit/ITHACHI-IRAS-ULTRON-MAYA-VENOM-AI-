@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.ThemeSurfacePreset
 import com.example.ui.theme.CoreVisualMode
 import com.example.ui.theme.HudSilver
 import com.example.ui.theme.HudWhite
@@ -107,10 +108,21 @@ fun HudBackdrop(
         label = "ambient_phase"
     )
 
+    val baseBg = when (accents.surfacePreset) {
+        ThemeSurfacePreset.DARK_NEON -> ObsidianVoid
+        ThemeSurfacePreset.OLED_BLACK -> Color.Black
+        ThemeSurfacePreset.LIGHT_HUD -> Color(0xFF14213D)
+    }
+    val imgAlpha = when (accents.surfacePreset) {
+        ThemeSurfacePreset.DARK_NEON -> 0.62f
+        ThemeSurfacePreset.OLED_BLACK -> 0.16f
+        ThemeSurfacePreset.LIGHT_HUD -> 0.25f
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianVoid)
+            .background(baseBg)
     ) {
         AsyncImage(
             model = R.drawable.img_hud_backdrop_1798286927229,
@@ -120,7 +132,7 @@ fun HudBackdrop(
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(0.62f)
+                .alpha(imgAlpha)
         )
         Box(
             modifier = Modifier
@@ -129,8 +141,8 @@ fun HudBackdrop(
                     Brush.radialGradient(
                         colors = listOf(
                             tintColor,
-                            deepBg.copy(alpha = 0.72f),
-                            ObsidianVoid.copy(alpha = 0.84f)
+                            deepBg.copy(alpha = if (accents.surfacePreset == ThemeSurfacePreset.OLED_BLACK) 0.50f else 0.72f),
+                            baseBg.copy(alpha = if (accents.surfacePreset == ThemeSurfacePreset.OLED_BLACK) 0.96f else 0.84f)
                         ),
                         radius = 1280f
                     )

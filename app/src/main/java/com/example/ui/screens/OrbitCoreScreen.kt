@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -111,6 +112,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.core.AgentEmotion
+import com.example.core.HudSound
+import com.example.core.InstalledAppEntry
 import com.example.core.SearchIntelCard
 import com.example.ui.AiCoreState
 import com.example.ui.OrbitUiState
@@ -119,6 +122,7 @@ import com.example.ui.components.HudGlassCard
 import com.example.ui.components.MayaAbhimanBanner
 import com.example.ui.components.NeonGearButton
 import com.example.ui.components.OrbitCoreHud
+import com.example.ui.components.PhoneControlAndAppsSection
 import com.example.ui.components.SearchIntelCardRow
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.CoreVisualMode
@@ -179,6 +183,22 @@ fun OrbitCoreScreen(
     onDismissRoboticGuide: () -> Unit,
     onSendCommand: (String) -> Unit,
     onOpenComms: () -> Unit,
+    onTogglePause: () -> Unit = {},
+    onToggleDnd: () -> Unit = {},
+    onToggleRinger: () -> Unit = {},
+    onAdjustVolume: (Int) -> Unit = {},
+    onCycleBrightness: () -> Unit = {},
+    onOpenWifi: () -> Unit = {},
+    onOpenBluetooth: () -> Unit = {},
+    onOpenAlarm: () -> Unit = {},
+    onOpenCamera: () -> Unit = {},
+    onScreenshot: () -> Unit = {},
+    onOpenSystemSettings: () -> Unit = {},
+    onLaunchApp: (InstalledAppEntry) -> Unit = {},
+    onSpeakPhoneInsights: () -> Unit = {},
+    onRefreshPhoneInsights: () -> Unit = {},
+    onGrantUsageAccess: () -> Unit = {},
+    onPlayHudSound: (HudSound) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val accents = LocalHudAccents.current
@@ -211,6 +231,9 @@ fun OrbitCoreScreen(
     )
 
     val (statusLabel, statusColor) = when {
+        uiState.isCorePaused -> "PAUSED" to StatusAmber
+        uiState.isWakeChimeActive -> "WAKE CHIME" to StatusEmerald
+        uiState.aiState is AiCoreState.Error -> "ERROR" to StatusError
         isListening -> "LISTENING" to accents.primaryGlow
         isThinking -> uiState.activeRoutingPath to StatusAmber
         isSpeaking -> "SPEAKING" to StatusEmerald
@@ -293,8 +316,18 @@ fun OrbitCoreScreen(
                     StatusBadge(
                         label = statusLabel,
                         activeColor = statusColor,
-                        pulsing = isListening || isThinking || isSpeaking || uiState.isLiveModeActive || mode == CoreVisualMode.VENOM
+                        pulsing = !uiState.isCorePaused && (uiState.isWakeChimeActive || isListening || isThinking || isSpeaking || uiState.isLiveModeActive || mode == CoreVisualMode.VENOM)
                     )
+                    IconButton(
+                        onClick = onTogglePause,
+                        modifier = Modifier.testTag("orb_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (uiState.isCorePaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                            contentDescription = if (uiState.isCorePaused) "Resume core" else "Pause core",
+                            tint = if (uiState.isCorePaused) StatusAmber else accents.secondaryGlow
+                        )
+                    }
                     IconButton(
                         onClick = onToggleMuteClick,
                         modifier = Modifier.testTag("sound_mute_button")
@@ -533,12 +566,17 @@ fun OrbitCoreScreen(
             isSpeaking = isSpeaking,
             isBoosted = uiState.isBoosted,
             isDeepPath = uiState.activeRoutingPath == "DEEP PATH",
+            isWakeChime = uiState.isWakeChimeActive,
+            isPaused = uiState.isCorePaused,
+            isError = uiState.aiState is AiCoreState.Error,
             reducedMotion = uiState.settings.reducedMotionEnabled,
+            waveformStrokeDp = uiState.settings.waveformStrokeDp,
+            waveformSpeed = uiState.settings.waveformSpeed,
             audioLevel = audioLevel,
             onCoreClick = onMicClick,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(300.dp)
+                .height((uiState.settings.waveformSizeDp + 80f).coerceIn(220f, 380f).dp)
         )
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -1151,6 +1189,40 @@ fun OrbitCoreScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // SECTION 5B: Interactive Phone Control Hub & Animated Installed Apps + Usage Telemetry
+        PhoneControlAndAppsSection(
+            telemetry = uiState.telemetry,
+            insights = uiState.deviceInsights,
+            installedApps = uiState.installedApps,
+            isTorchOn = uiState.isTorchOn,
+            isDndOn = uiState.isDndOn,
+            ringerModeLabel = uiState.ringerModeLabel,
+            mediaVolumePercent = uiState.mediaVolumePercent,
+            brightnessPercent = uiState.brightnessPercent,
+            onToggleTorch = onTorchClick,
+            onToggleDnd = onToggleDnd,
+            onToggleRinger = onToggleRinger,
+            onAdjustVolume = onAdjustVolume,
+            onCycleBrightness = onCycleBrightness,
+            onOpenWifi = onOpenWifi,
+            onOpenBluetooth = onOpenBluetooth,
+            onOpenAlarm = onOpenAlarm,
+            onOpenCamera = onOpenCamera,
+            onScreenshot = onScreenshot,
+            onLockScreen = onLockScreenClick,
+            onOpenSystemSettings = onOpenSystemSettings,
+            onLaunchApp = onLaunchApp,
+            onSpeakInsights = onSpeakPhoneInsights,
+            onRefreshInsights = onRefreshPhoneInsights,
+            onGrantUsageAccess = onGrantUsageAccess,
+            onPlayHudSound = onPlayHudSound,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 600.dp)
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
         // SECTION 6: Floating Multiline Command Input + Voice FAB
         Row(
             modifier = Modifier
@@ -1166,11 +1238,11 @@ fun OrbitCoreScreen(
                 placeholder = {
                     Text(
                         when (mode) {
-                            CoreVisualMode.ITACHI -> "Itachi audit বা অন্য কোনো কোর ডাকুন…"
-                            CoreVisualMode.ULTRON -> "Ultron directive বা ফোনের কাজ বলুন…"
-                            CoreVisualMode.IRIS -> "Iris লাইভ Google Search বা প্রশ্ন করুন…"
-                            CoreVisualMode.MAYA -> "মায়াকে বাংলা বা ইংরেজিতে কিছু বলুন…"
-                            CoreVisualMode.VENOM -> "Venom macro, boost বা স্ক্রিন টাস্ক দিন…"
+                            CoreVisualMode.ITACHI -> "Ask ITACHI audit or summon any core…"
+                            CoreVisualMode.ULTRON -> "Send ULTRON directive or phone task…"
+                            CoreVisualMode.IRIS -> "Ask IRIS or run live Google Search…"
+                            CoreVisualMode.MAYA -> "Talk to MAYA in English, Bengali, or Hindi…"
+                            CoreVisualMode.VENOM -> "Give VENOM a macro, boost, or screen task…"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = HudMuted

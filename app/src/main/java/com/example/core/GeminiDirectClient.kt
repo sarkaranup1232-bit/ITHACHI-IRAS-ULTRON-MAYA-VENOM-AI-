@@ -32,16 +32,14 @@ private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v
  */
 object GeminiModelPresets {
     val FAST_TEXT_MODELS = listOf(
-        "gemini-2.5-flash",
+        "gemini-4-hydrogen",
         "gemini-3.5-flash-lite",
-        "gemini-2.0-flash"
+        "gemini-3.8-flash"
     )
     val CLOUD_TTS_MODELS = listOf(
-        "gemini-2.5-flash-preview-tts",
         "gemini-3.1-flash-tts-preview",
         "gemini-3.8-flash-tts",
-        "gemini-3.8-flash-lite-tts",
-        "gemini-2.5-pro-preview-tts"
+        "gemini-3.8-flash-lite-tts"
     )
 }
 
@@ -63,7 +61,7 @@ sealed interface ApiKeyVerificationResult {
  * Direct Gemini REST API Client activated when the user supplies their own Gemini API key
  * inside the app's local DataStore box:
  * - Real-time Google Search grounding (`tools: [{ "google_search": {} }]`)
- * - Natural Gemini 2.5 / 3.1 / 3.8 Cloud Voice TTS with cached fast-path model selection & clean WAV playback
+ * - Natural Gemini 3.1 / 3.8 Cloud Voice TTS with cached fast-path model selection & clean WAV playback
  */
 class GeminiDirectClient(private val context: Context) {
 
@@ -72,6 +70,14 @@ class GeminiDirectClient(private val context: Context) {
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(28, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val ttsClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(16, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .build()
     }
 
@@ -272,6 +278,7 @@ class GeminiDirectClient(private val context: Context) {
         text: String,
         mode: CoreVisualMode,
         emotion: AgentEmotion = AgentEmotion.CALM,
+        cacheKey: String? = null,
         onStart: (modelLabel: String) -> Unit,
         onComplete: () -> Unit
     ): Boolean {
@@ -279,6 +286,15 @@ class GeminiDirectClient(private val context: Context) {
         val cleanText = text.trim().take(800)
         if (cleanKey.isBlank() || cleanText.isEmpty()) return false
         cancelled = false
+
+        if (cacheKey != null) {
+            val cachedWav = PersonaAudioProcessor.resolveCacheFile(context, "gemini_direct", cacheKey, "wav")
+            if (cachedWav.exists() && cachedWav.length() > 512L) {
+                if (playFileWithMediaPlayer(cachedWav, mode, { onStart("GEMINI DIRECT") }, onComplete)) {
+                    return true
+                }
+            }
+        }
 
         val prompt = buildNativeSpeechPrompt(cleanText, mode, emotion)
 
@@ -325,7 +341,7 @@ class GeminiDirectClient(private val context: Context) {
                         .post(payload.toString().toRequestBody("application/json".toMediaType()))
                         .build()
 
-                    client.newCall(request).execute().use { response ->
+                    ttsClient.newCall(request).execute().use { response ->
                         if (!response.isSuccessful) {
                             Log.w(TAG, "Direct TTS $ttsModel HTTP ${response.code}")
                             return@withContext null
@@ -364,8 +380,13 @@ class GeminiDirectClient(private val context: Context) {
                 val playableFile = withContext(Dispatchers.IO) {
                     if (mime.contains("l16") || mime.contains("pcm")) {
                         val sampleRate = extractSampleRate(mime)
-                        val file = File(context.cacheDir, "gemini_direct_tts.wav")
-                        writePcmAsWavFile(bytes, sampleRate, file)
+                        val shapedPcm = PersonaAudioProcessor.applyPersonaAudioFx(bytes, sampleRate, mode)
+                        val file = if (cacheKey != null) {
+                            PersonaAudioProcessor.resolveCacheFile(context, "gemini_direct", cacheKey, "wav")
+                        } else {
+                            File(context.cacheDir, "gemini_direct_tts.wav")
+                        }
+                        writePcmAsWavFile(shapedPcm, sampleRate, file)
                         file
                     } else {
                         val ext = when {
@@ -373,7 +394,11 @@ class GeminiDirectClient(private val context: Context) {
                             mime.contains("ogg") -> "ogg"
                             else -> "mp3"
                         }
-                        val file = File(context.cacheDir, "gemini_direct_tts.$ext")
+                        val file = if (cacheKey != null) {
+                            PersonaAudioProcessor.resolveCacheFile(context, "gemini_direct", cacheKey, ext)
+                        } else {
+                            File(context.cacheDir, "gemini_direct_tts.$ext")
+                        }
                         FileOutputStream(file).use { it.write(bytes) }
                         file
                     }
@@ -452,13 +477,7 @@ class GeminiDirectClient(private val context: Context) {
                         stopActivePlaybackOnly()
                         return@setOnPreparedListener
                     }
-                    if (mode == CoreVisualMode.VENOM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        runCatching {
-                            player.playbackParams = PlaybackParams()
-                                .setPitch(0.76f)
-                                .setSpeed(0.92f)
-                        }
-                    }
+                    PersonaAudioProcessor.applyPlaybackParams(player, mode)
                     onStart()
                     player.start()
                 }

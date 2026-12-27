@@ -97,6 +97,8 @@ import com.example.service.FloatingOrbService
 import com.example.service.OrbitGuardService
 import com.example.ui.OrbitViewModel
 import com.example.ui.components.AgentDeckSheet
+import com.example.ui.components.AutomationModesHubDialog
+import com.example.ui.components.BugHunterDiagnosticsDialog
 import com.example.ui.components.HudBackdrop
 import com.example.ui.components.IrisAnnotationDialog
 import com.example.ui.components.ItachiAuditDialog
@@ -206,6 +208,8 @@ private fun MousomiAiApp(
     val memories by viewModel.allMemories.collectAsStateWithLifecycle()
     val logs by viewModel.automationLogs.collectAsStateWithLifecycle()
     val creatorVideos by viewModel.creatorVideos.collectAsStateWithLifecycle()
+    val scheduledTasks by viewModel.scheduledTasks.collectAsStateWithLifecycle()
+    val diagnosticEvents by viewModel.diagnosticEvents.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val floatingOrbActive by viewModel.floatingOrbActive.collectAsStateWithLifecycle()
     val backgroundWakeListening by viewModel.backgroundWakeActive.collectAsStateWithLifecycle()
@@ -219,6 +223,9 @@ private fun MousomiAiApp(
     var showAgentDeck by rememberSaveable { mutableStateOf(false) }
     var showUltronRoutines by rememberSaveable { mutableStateOf(false) }
     var showVenomMacros by rememberSaveable { mutableStateOf(false) }
+    var showAutomationHub by rememberSaveable { mutableStateOf(false) }
+    var showBugHunter by rememberSaveable { mutableStateOf(false) }
+    var pendingZipPassphrase by remember { mutableStateOf("") }
 
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -227,6 +234,24 @@ private fun MousomiAiApp(
 
     var pickedIrisBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pendingSocialPlatform by remember { mutableStateOf<SocialPlatform?>(null) }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupZip(uri, pendingZipPassphrase)
+        }
+        pendingZipPassphrase = ""
+    }
+
+    val importZipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importBackupZip(uri, pendingZipPassphrase)
+        }
+        pendingZipPassphrase = ""
+    }
 
     val socialMediaPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -381,6 +406,7 @@ private fun MousomiAiApp(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     viewModel.refreshPermissions()
+                    viewModel.refreshDeviceInsights()
                     OrbitGuardService.setForegroundUiBusy(
                         context = context,
                         busy = true,
@@ -417,9 +443,21 @@ private fun MousomiAiApp(
         }
     }
 
+    LaunchedEffect(uiState.replayBootNonce) {
+        if (uiState.replayBootNonce > 0) {
+            showStartupBoot = true
+        }
+    }
+
+    LaunchedEffect(uiState.openDiagnosticsNonce) {
+        if (uiState.openDiagnosticsNonce > 0) {
+            showBugHunter = true
+        }
+    }
+
     val navigateTo: (String) -> Unit = { route ->
         if (route != currentRoute) {
-            viewModel.soundEngine.play(HudSound.UI_TICK)
+            viewModel.playUiSound(HudSound.SCIENTIFIC_OPEN, haptic = false)
             navController.navigate(route) {
                 popUpTo(ROUTE_CORE) { saveState = true }
                 launchSingleTop = true
@@ -430,7 +468,8 @@ private fun MousomiAiApp(
 
     CrimsonOrbitTheme(
         mode = uiState.settings.visualMode,
-        emotion = uiState.activeEmotion
+        emotion = uiState.activeEmotion,
+        surfacePreset = uiState.settings.themeSurfacePreset
     ) {
         val accents = LocalHudAccents.current
         val isActiveGlow = isListening || isSpeaking || uiState.isLiveModeActive || uiState.isBoosted
@@ -548,7 +587,7 @@ private fun MousomiAiApp(
                                         ) {
                                             Icon(Icons.Filled.WifiOff, contentDescription = "Offline", tint = Color(0xFFFF6B76), modifier = Modifier.size(18.dp))
                                             Text(
-                                                text = "OFFLINE • ইন্টারনেট সংযোগ বিচ্ছিন্ন (লাইভ AI ও ভয়েস পজ)",
+                                                text = "OFFLINE • Internet disconnected (live AI & cloud voice paused)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = HudWhite
                                             )
@@ -587,9 +626,15 @@ private fun MousomiAiApp(
                                         onStartRoboticGuide = { viewModel.startRoboticScreenGuide() },
                                         onItachiShieldFocus = { viewModel.triggerItachiShieldFocus() },
                                         onItachiScamAudit = { viewModel.runItachiForensicAudit() },
-                                        onOpenUltronRoutines = { showUltronRoutines = true },
+                                        onOpenUltronRoutines = {
+                                            viewModel.playUiSound(HudSound.SCIENTIFIC_OPEN)
+                                            showUltronRoutines = true
+                                        },
                                         onScanVenomCache = { viewModel.scanVenomCacheForConsent() },
-                                        onOpenVenomMacros = { showVenomMacros = true },
+                                        onOpenVenomMacros = {
+                                            viewModel.playUiSound(HudSound.SCIENTIFIC_OPEN)
+                                            showVenomMacros = true
+                                        },
                                         onSummarizeWhatsApp = {
                                             viewModel.summarizeWhatsAppNotifications()
                                             navigateTo(ROUTE_COMMS)
@@ -607,7 +652,10 @@ private fun MousomiAiApp(
                                         onLockScreenClick = { viewModel.requestLockScreen() },
                                         onToggleMuteClick = { viewModel.toggleSoundMute() },
                                         onOpenSettings = { navigateTo(ROUTE_ACCESS) },
-                                        onOpenAgentDeck = { showAgentDeck = true },
+                                        onOpenAgentDeck = {
+                                            viewModel.playUiSound(HudSound.SCIENTIFIC_OPEN)
+                                            showAgentDeck = true
+                                        },
                                         onReplaySpeech = { viewModel.replayLastSpeech() },
                                         onStopSpeech = { viewModel.stopSpeech() },
                                         onSelectEmotion = { emotion -> viewModel.setAgentEmotion(emotion, manual = true) },
@@ -617,7 +665,23 @@ private fun MousomiAiApp(
                                         onStepRoboticGuide = { viewModel.stepRoboticGuide(it) },
                                         onDismissRoboticGuide = { viewModel.dismissRoboticGuide() },
                                         onSendCommand = { viewModel.sendCommand(it) },
-                                        onOpenComms = { navigateTo(ROUTE_COMMS) }
+                                        onOpenComms = { navigateTo(ROUTE_COMMS) },
+                                        onTogglePause = { viewModel.toggleCorePause() },
+                                        onToggleDnd = { viewModel.toggleDndFromUi() },
+                                        onToggleRinger = { viewModel.toggleRingerFromUi() },
+                                        onAdjustVolume = { delta -> viewModel.adjustMediaVolumeFromUi(delta) },
+                                        onCycleBrightness = { viewModel.cycleBrightnessFromUi() },
+                                        onOpenWifi = { viewModel.openSystemWifi() },
+                                        onOpenBluetooth = { viewModel.openSystemBluetooth() },
+                                        onOpenAlarm = { viewModel.openSystemAlarms() },
+                                        onOpenCamera = { viewModel.openSystemCamera() },
+                                        onScreenshot = { viewModel.requestScreenshot() },
+                                        onOpenSystemSettings = { viewModel.openSystemSettingsHome() },
+                                        onLaunchApp = { app -> viewModel.launchInstalledApp(app) },
+                                        onSpeakPhoneInsights = { viewModel.speakPhoneAndAppInsights() },
+                                        onRefreshPhoneInsights = { viewModel.refreshDeviceInsights() },
+                                        onGrantUsageAccess = { viewModel.insightsCollector.openUsageAccessSettings() },
+                                        onPlayHudSound = { viewModel.playUiSound(it) }
                                     )
                                 }
 
@@ -643,6 +707,8 @@ private fun MousomiAiApp(
                                         onPickImageForIris = handlePickIrisImage,
                                         onStartRoboticGuide = { viewModel.startRoboticScreenGuide() },
                                         onProjectGuideOnScreen = { steps -> viewModel.projectGuideStepsOnScreen(steps) },
+                                        onStepVisualGuide = { step, speak -> viewModel.inspectVisualGuideStep(step, speak) },
+                                        onPlayHudSound = { viewModel.playUiSound(it) },
                                         onOpenUrl = { viewModel.openExternalUrl(it) },
                                         onSaveSearchCard = { viewModel.saveSearchCardToIrisMemory(it) },
                                         onSummarizeWhatsApp = { viewModel.summarizeWhatsAppNotifications() },
@@ -678,7 +744,15 @@ private fun MousomiAiApp(
                                             navigateTo(ROUTE_COMMS)
                                         },
                                         onExportMemoriesJson = { viewModel.buildMemoryExportJson() },
-                                        onExportCopied = { viewModel.showNotice("Memory JSON exported to clipboard.") }
+                                        onExportCopied = { viewModel.showNotice("Memory JSON exported to clipboard.") },
+                                        onExportBackupZip = { pass ->
+                                            pendingZipPassphrase = pass
+                                            exportZipLauncher.launch("mousomi_backup_${System.currentTimeMillis()}.zip")
+                                        },
+                                        onImportBackupZip = { pass ->
+                                            pendingZipPassphrase = pass
+                                            importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                                        }
                                     )
                                 }
 
@@ -691,7 +765,10 @@ private fun MousomiAiApp(
                                         elevenLabsConfigured = viewModel.voiceEngine.isElevenLabsConfigured(),
                                         onRefreshPermissions = { viewModel.refreshPermissions() },
                                         onOpenPermissionWizard = { showManualWizard = true },
-                                        onOpenAgentDeck = { showAgentDeck = true },
+                                        onOpenAgentDeck = {
+                                            viewModel.playUiSound(HudSound.SCIENTIFIC_OPEN)
+                                            showAgentDeck = true
+                                        },
                                         onConfigurePermission = handleConfigurePermission,
                                         onToggleGuard = handleGuardToggle,
                                         onToggleBackgroundWake = handleBackgroundWakeToggle,
@@ -719,13 +796,36 @@ private fun MousomiAiApp(
                                         onAuditionVoice = { viewModel.auditionVoice(it) },
                                         onPreviewSound = { viewModel.previewSound(it) },
                                         onOpenAccessibilitySettings = { viewModel.permissionInspector.openAccessibilitySettings() },
-                                        onOpenMayaDialer = { viewModel.launchDialerApp() },
                                         onPickAndShareSocial = { platform ->
                                             pendingSocialPlatform = platform
                                             socialMediaPickerLauncher.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                             )
-                                        }
+                                        },
+                                        onOpenAutomationHub = {
+                                            viewModel.playUiSound(HudSound.SCIENTIFIC_OPEN)
+                                            viewModel.refreshDeviceInsights()
+                                            showAutomationHub = true
+                                        },
+                                        onOpenBugHunter = {
+                                            viewModel.playUiSound(HudSound.SCIENTIFIC_OPEN)
+                                            viewModel.refreshDeviceInsights()
+                                            showBugHunter = true
+                                        },
+                                        onReplayWakeDemo = {
+                                            navigateTo(ROUTE_CORE)
+                                            viewModel.replayWakeUpDemo()
+                                        },
+                                        onSelectGreetingStyle = { viewModel.setGreetingStyle(it) },
+                                        onSelectThemePreset = { viewModel.setThemeSurfacePreset(it) },
+                                        onSelectAppIcon = { viewModel.setAppIconPreset(it) },
+                                        onWaveformChange = { sz, st, sp -> viewModel.setWaveformControls(sz, st, sp) },
+                                        onToggleChimeBeforeTts = { viewModel.setPlayChimeBeforeTts(it) },
+                                        onToggleInterruptQueue = { viewModel.setTtsInterruptOnNewCommand(it) },
+                                        onSpeechRateChange = { viewModel.setTtsSpeechRate(it) },
+                                        onSpeechPitchChange = { viewModel.setTtsSpeechPitch(it) },
+                                        onToggleCallFocusStop = { viewModel.setCallFocusStopAndRelease(it) },
+                                        onToggleMediaFocusPause = { viewModel.setMediaFocusPause(it) }
                                     )
                                 }
                             }
@@ -754,8 +854,14 @@ private fun MousomiAiApp(
                     StartupBootOverlay(
                         visible = showStartupBoot,
                         reducedMotion = uiState.settings.reducedMotionEnabled,
+                        greetingStyle = uiState.settings.greetingStyle,
+                        callSign = uiState.settings.callSign,
                         onBootStart = { viewModel.onBootStartSfx() },
-                        onComplete = { showStartupBoot = false }
+                        onBootMilestone = { stage -> viewModel.onBootMilestoneSfx(stage) },
+                        onComplete = {
+                            showStartupBoot = false
+                            viewModel.announceStartupCoreReady()
+                        }
                     )
 
                     // Guided Step-by-Step Permission Setup Wizard on initial startup or manual trigger
@@ -806,7 +912,7 @@ private fun MousomiAiApp(
                 containerColor = ObsidianBase,
                 title = {
                     Text(
-                        text = if (consent.isUnknown) "অচেনা নম্বর/নাম সতর্কতা" else "সঠিক কন্টাক্ট নির্বাচন করুন",
+                        text = if (consent.isUnknown) "Unknown Contact Warning" else "Select Verified Contact",
                         color = HudWhite
                     )
                 },
@@ -814,9 +920,9 @@ private fun MousomiAiApp(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = if (consent.isUnknown) {
-                                "'${consent.query}' কন্টাক্ট লিস্টে পাওয়া যায়নি। ভুল মানুষের কাছে মেসেজ যাওয়া আটকাতে নিশ্চিত হয়ে তবেই পাঠান।"
+                                "'${consent.query}' was not found in Contacts. Confirm before messaging to avoid contacting the wrong person."
                             } else {
-                                "'${consent.query}' নামে একাধিক কন্টাক্ট আছে। সঠিক মানুষ নির্বাচন করুন:"
+                                "Multiple contacts match '${consent.query}'. Select the exact recipient:"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = HudMuted
@@ -918,6 +1024,50 @@ private fun MousomiAiApp(
                     viewModel.runVenomMacro(preset)
                 },
                 onDismiss = { showVenomMacros = false }
+            )
+        }
+
+        if (showBugHunter) {
+            BugHunterDiagnosticsDialog(
+                events = diagnosticEvents,
+                voiceBackendLabel = voiceBackend,
+                isOnline = uiState.isOnline,
+                insights = uiState.deviceInsights,
+                onClearCache = { viewModel.clearAppCache() },
+                onResetQueue = { viewModel.resetTtsQueue() },
+                onClearLogs = { viewModel.clearDiagnostics() },
+                onExportReport = { viewModel.buildDiagnosticsText() },
+                onExportCopied = { viewModel.showNotice("Diagnostic report copied to clipboard.") },
+                onDismiss = { showBugHunter = false }
+            )
+        }
+
+        if (showAutomationHub) {
+            AutomationModesHubDialog(
+                settings = uiState.settings,
+                insights = uiState.deviceInsights,
+                scheduledTasks = scheduledTasks,
+                onRefreshInsights = { viewModel.refreshDeviceInsights() },
+                onOpenUsageAccess = { viewModel.insightsCollector.openUsageAccessSettings() },
+                onTestAppLaunch = { query ->
+                    showAutomationHub = false
+                    viewModel.launchAppByQuery(query)
+                },
+                onToggleTriggers = { charger, bt, shake -> viewModel.setAutomationTriggers(charger, bt, shake) },
+                onSaveSleepMode = { en, sH, eH, rep -> viewModel.setSleepMode(en, sH, eH, rep) },
+                onSaveDrivingMode = { en, reply -> viewModel.setDrivingMode(en, reply) },
+                onSaveAccessPin = { pin -> viewModel.setAccessPin(pin) },
+                onCreateTask = { title, type, target, payload, delayMin, repeatDaily ->
+                    viewModel.createScheduledTask(title, type, target, payload, delayMin, repeatDaily)
+                },
+                onToggleTask = { viewModel.toggleScheduledTask(it) },
+                onDeleteTask = { viewModel.deleteScheduledTask(it) },
+                onTriggerMorningBriefing = {
+                    showAutomationHub = false
+                    viewModel.runMorningBriefing()
+                    navigateTo(ROUTE_COMMS)
+                },
+                onDismiss = { showAutomationHub = false }
             )
         }
     }

@@ -13,12 +13,15 @@ sealed class MemorySaveResult {
 class MemoryRepository(
     private val memoryDao: MemoryDao,
     private val logDao: AutomationLogDao,
-    private val videoDao: CreatorVideoDao
+    private val videoDao: CreatorVideoDao,
+    private val scheduledTaskDao: ScheduledTaskDao? = null
 ) {
     val allMemories: Flow<List<MemoryEntry>> = memoryDao.observeAllMemories()
     val approvedMemories: Flow<List<MemoryEntry>> = memoryDao.observeApprovedMemories()
     val automationLogs: Flow<List<AutomationLog>> = logDao.observeLogs()
     val creatorVideos: Flow<List<CreatorVideo>> = videoDao.observeAll()
+    val scheduledTasks: Flow<List<ScheduledTaskEntity>> =
+        scheduledTaskDao?.observeAll() ?: kotlinx.coroutines.flow.flowOf(emptyList())
 
     suspend fun saveWithChecks(
         title: String,
@@ -155,6 +158,33 @@ class MemoryRepository(
     }
 
     suspend fun deleteCreatorVideo(video: CreatorVideo) = videoDao.delete(video)
+
+    suspend fun saveScheduledTask(task: ScheduledTaskEntity): Long {
+        return scheduledTaskDao?.insert(task) ?: 0L
+    }
+
+    suspend fun toggleScheduledTask(task: ScheduledTaskEntity) {
+        scheduledTaskDao?.update(task.copy(enabled = !task.enabled))
+    }
+
+    suspend fun deleteScheduledTask(task: ScheduledTaskEntity) {
+        scheduledTaskDao?.delete(task)
+    }
+
+    suspend fun importMemories(entries: List<MemoryEntry>): Int {
+        var added = 0
+        val existing = memoryDao.observeAllMemories().first()
+        entries.forEach { entry ->
+            val dup = existing.any {
+                normalize(it.title) == normalize(entry.title) && normalize(it.content) == normalize(entry.content)
+            }
+            if (!dup && entry.title.isNotBlank() && entry.content.isNotBlank()) {
+                memoryDao.insert(entry.copy(id = 0L))
+                added += 1
+            }
+        }
+        return added
+    }
 
     private fun normalize(text: String): String {
         return text.lowercase().replace(Regex("\\s+"), " ").trim()

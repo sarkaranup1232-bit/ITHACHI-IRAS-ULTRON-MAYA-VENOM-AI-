@@ -120,7 +120,7 @@ fun AgentDeckSheet(
                         color = HudWhite
                     )
                     Text(
-                        text = "ছবি ও লাইভ কন্ট্রোলসহ Roamies ও open-skydive ইঞ্জিন",
+                        text = "Roamies & open-skydive live phone automation engines",
                         style = MaterialTheme.typography.labelSmall,
                         color = accents.secondaryGlow
                     )
@@ -165,7 +165,7 @@ fun AgentDeckSheet(
                         color = HudWhite
                     )
                     Text(
-                        text = "যেকোনো অ্যাপের ওপর ভাসমান ফ্লোটিং অর্‌ব ও ব্যাকগ্রাউন্ড ভয়েস ওয়েক: ট্যাপ করলেই HUD সামনে আসবে, লং-প্রেস করলে মোড বদলাবে (ITACHI → ULTRON → IRIS → MAYA → VENOM)।",
+                        text = "Floating sidekick orb and background voice wake across all apps: tap to launch the HUD, long-press to cycle cores (ITACHI -> ULTRON -> IRIS -> MAYA -> VENOM).",
                         style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                         color = HudSilver
                     )
@@ -241,7 +241,7 @@ fun AgentDeckSheet(
                         color = HudWhite
                     )
                     Text(
-                        text = "Observe → Plan → Safety Gate → Act → Verify লুপ! আপনার অনুমোদনে স্ক্রিন পড়া, বাটন ট্যাপ, স্ক্রল এবং Dry-Run সেফটি চেক করে নিরাপদ ফুল ফোন কন্ট্রোল দেয়।",
+                        text = "Observe -> Plan -> Safety Gate -> Act -> Verify loop! With your consent, reads active screens, triggers taps/scrolls, and verifies actions with Dry-Run safety mode.",
                         style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                         color = HudSilver
                     )

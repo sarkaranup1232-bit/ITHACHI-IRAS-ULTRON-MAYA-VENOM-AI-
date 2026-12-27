@@ -16,7 +16,7 @@ data class SpecialistHandoff(
  * - ITACHI: Security, scam/phishing/OTP audit, permission/privacy inspection, dry-run/loop safety, focus shield
  * - ULTRON: System automation routines, RAM/battery/thermal optimization, hardware settings, alarms, lock screen
  * - IRIS: Real-time Google Search, web research, weather, URL verification, photo/vision scan, screen reading & arrows
- * - MAYA: Calls/MAYA Dialer, WhatsApp/SMS, personal conversation, creator briefs/scripts, personal memory, social sharing
+ * - MAYA: Phone calls (system phone app), WhatsApp/SMS, personal conversation, creator briefs/scripts, personal memory, social sharing
  * - VENOM: High-speed UI taps/scrolls/macros, opening apps, Home/Back/Recents/Like, consent-gated cache/junk cleanup
  */
 object AgentSpecialistRouter {
@@ -99,13 +99,12 @@ object AgentSpecialistRouter {
             taskLabelBn = "কল, মেসেজ, ক্রিয়েটর ব্রিফ ও মেমোরি",
             taskLabelEn = "Calls, messaging, creator brief & memory",
             strongPhrases = listOf(
-                "call ", "dial ", "phone call", "maya dialer", "incoming call",
-                "send whatsapp", "whatsapp message", "reply on whatsapp", "summarize whatsapp",
+                "call ", "phone call", "send whatsapp", "whatsapp message", "reply on whatsapp", "summarize whatsapp",
                 "send sms", "text message", "draft message", "youtube script", "video script",
                 "caption", "thumbnail idea", "daily brief", "remember that", "save memory",
                 "what did i save", "my memory", "upload to instagram", "post on facebook",
                 "upload to youtube",
-                "কল কর", "ফোন কর", "ডায়াল", "ডায়াল", "কলার", "মেসেজ পাঠাও", "হোয়াটসঅ্যাপ মেসেজ",
+                "কল কর", "ফোন কর", "মেসেজ পাঠাও", "হোয়াটসঅ্যাপ মেসেজ",
                 "হোয়াটসঅ্যাপ মেসেজ", "রিপ্লাই দাও", "এসএমএস", "স্ক্রিপ্ট লেখ", "ক্যাপশন লেখ",
                 "ডেইলি ব্রিফ", "মনে রাখ", "মেমোরিতে সেভ", "পোস্ট কর", "আপলোড কর"
             ),
@@ -119,7 +118,7 @@ object AgentSpecialistRouter {
         CoreVisualMode.ITACHI -> "সিকিউরিটি, স্ক্যাম/ফিশিং অডিট, প্রাইভেসি ও ফোকাস শিল্ড"
         CoreVisualMode.ULTRON -> "সিস্টেম রুটিন, RAM/ব্যাটারি অপটিমাইজেশন, সেটিংস ও অ্যালার্ম"
         CoreVisualMode.IRIS -> "গুগল সার্চ, ডিপ রিসার্চ, আবহাওয়া, ছবি বিশ্লেষণ ও স্ক্রিন গাইড"
-        CoreVisualMode.MAYA -> "কল/ডায়ালার, WhatsApp/SMS, ক্রিয়েটর ব্রিফ ও পার্সোনাল মেমোরি"
+        CoreVisualMode.MAYA -> "ফোন কল, WhatsApp/SMS, ক্রিয়েটর ব্রিফ ও পার্সোনাল মেমোরি"
         CoreVisualMode.VENOM -> "UI ট্যাপ/স্ক্রল, অ্যাপ খোলা, ম্যাক্রো ও সেফ ক্যাশ ক্লিনআপ"
     }
 

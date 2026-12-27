@@ -2,6 +2,8 @@ package com.example.core
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -23,14 +25,18 @@ import kotlinx.coroutines.launch
 class VoiceEngine(
     private val context: Context,
     private val onFinalTranscript: (String) -> Unit,
-    private val onErrorMessage: (String) -> Unit
+    private val onErrorMessage: (String) -> Unit,
+    private val soundEngine: SoundFxEngine? = null
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val geminiCloudTts = GeminiCloudTtsClient(context)
+    private val prewarmCloudTts = GeminiCloudTtsClient(context)
     private val geminiDirectTts = GeminiDirectClient(context)
     private val elevenLabs = ElevenLabsTtsClient(context)
+    val audioFocus = AudioFocusCoordinator(context)
+    private val localTts = LocalTtsQueueManager(context, audioFocus)
 
     @Volatile
     private var userGeminiApiKey: String = ""
@@ -103,16 +109,52 @@ class VoiceEngine(
         refreshVoiceBackendBadge()
     }
 
-    fun setStrictCloudVoiceOnly(@Suppress("UNUSED_PARAMETER") strict: Boolean) {
-        // Robotic offline Android TextToSpeech is permanently disabled; natural cloud voices only.
+    @Volatile
+    private var strictCloudOnly: Boolean = false
+
+    @Volatile
+    private var playChimeBeforeTts: Boolean = true
+
+    @Volatile
+    private var interruptQueueOnNewCommand: Boolean = true
+
+    @Volatile
+    private var userSpeechRate: Float = 1.0f
+
+    @Volatile
+    private var userSpeechPitch: Float = 1.0f
+
+    fun setStrictCloudVoiceOnly(strict: Boolean) {
+        strictCloudOnly = strict
+        refreshVoiceBackendBadge()
+    }
+
+    fun configurePlaybackPreferences(
+        chimeBeforeTts: Boolean,
+        interruptOnNewCommand: Boolean,
+        speechRate: Float,
+        speechPitch: Float,
+        audioFocusPolicy: AudioFocusPolicy
+    ) {
+        playChimeBeforeTts = chimeBeforeTts
+        interruptQueueOnNewCommand = interruptOnNewCommand
+        userSpeechRate = speechRate.coerceIn(0.6f, 1.8f)
+        userSpeechPitch = speechPitch.coerceIn(0.6f, 1.6f)
+        audioFocus.policy = audioFocusPolicy
+    }
+
+    fun resetQueue() {
+        stopSpeaking()
+        localTts.stopAndClear()
+        DiagnosticLogBuffer.recordInfo("VoiceEngine", "TTS & audio focus queue reset.")
     }
 
     private fun refreshVoiceBackendBadge() {
         _activeVoiceBackend.value = when {
-            elevenLabs.isConfigured(userElevenLabsApiKey) && userGeminiApiKey.isNotBlank() -> "GEMINI + ELEVENLABS"
-            elevenLabs.isConfigured(userElevenLabsApiKey) -> "ELEVENLABS HD"
-            userGeminiApiKey.isNotBlank() -> "GEMINI CLOUD TTS"
-            else -> "FIREBASE GEMINI TTS"
+            elevenLabs.isConfigured(userElevenLabsApiKey) -> "ELEVENLABS HD + GOOGLE SAFETY TTS"
+            userGeminiApiKey.isNotBlank() -> "GEMINI + GOOGLE SAFETY TTS"
+            !strictCloudOnly -> "GOOGLE SAFETY TTS + ${localTts.currentEngineLabel()}"
+            else -> "GOOGLE SAFETY TTS (CLOUD)"
         }
     }
 
@@ -231,13 +273,23 @@ class VoiceEngine(
             .trim()
     }
 
+    private fun isNetworkAvailable(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
     fun speak(
         text: String,
         mode: CoreVisualMode,
-        @Suppress("UNUSED_PARAMETER") preferredLocaleTag: String,
-        preferElevenLabs: Boolean = false,
+        preferredLocaleTag: String,
+        preferElevenLabs: Boolean = true,
         initialDelayMs: Long = 0L,
         emotion: AgentEmotion = AgentEmotion.CALM,
+        skipPreChime: Boolean = false,
+        cacheKey: String? = null,
         onFinished: (() -> Unit)? = null
     ) {
         val cleaned = sanitizeForSpeech(text)
@@ -246,99 +298,185 @@ class VoiceEngine(
             return
         }
 
-        stopSpeaking()
+        if (audioFocus.isCallOrRingtoneActive() &&
+            audioFocus.policy.onIncomingCall == CallFocusAction.STOP_AND_RELEASE
+        ) {
+            DiagnosticLogBuffer.recordInfo("VoiceEngine", "Skipped TTS due to active call/ringtone policy.")
+            onFinished?.invoke()
+            return
+        }
+
+        if (interruptQueueOnNewCommand) {
+            stopActivePlaybackInternal(abandonAudioFocus = false)
+        }
         speakJob = scope.launch {
             if (initialDelayMs > 0L) {
                 kotlinx.coroutines.delay(initialDelayMs)
+            }
+            if (!skipPreChime && playChimeBeforeTts && soundEngine != null) {
+                soundEngine.play(HudSound.WAKE_CHIME, haptic = false)
+                kotlinx.coroutines.delay(240L)
             }
             try {
                 val hasElevenLabs = elevenLabs.isConfigured(userElevenLabsApiKey)
                 val notifyComplete: () -> Unit = {
                     _isSpeaking.value = false
+                    audioFocus.abandonFocus()
                     onFinished?.invoke()
                 }
 
-                // Priority 1: ElevenLabs HD if explicitly preferred AND key configured
-                if (preferElevenLabs && hasElevenLabs) {
-                    val ok = elevenLabs.speak(
+                val online = isNetworkAvailable()
+                if (online) {
+                    // Priority 1: Cloud ElevenLabs HD (primary natural human voice when configured)
+                    if (preferElevenLabs && hasElevenLabs) {
+                        val ok = elevenLabs.speak(
+                            text = cleaned,
+                            mode = mode,
+                            emotion = emotion,
+                            overrideKey = userElevenLabsApiKey,
+                            cacheKey = cacheKey,
+                            onStart = { modelLabel ->
+                                _activeVoiceBackend.value = "$modelLabel (${mode.displayName})"
+                                _isSpeaking.value = true
+                            },
+                            onComplete = notifyComplete
+                        )
+                        if (ok) return@launch
+                    }
+
+                    // Priority 2: Google Firebase AI Logic Safety TTS (keyless official Gemini Cloud Voice)
+                    val cloudOk = geminiCloudTts.speak(
                         text = cleaned,
                         mode = mode,
                         emotion = emotion,
-                        overrideKey = userElevenLabsApiKey,
-                        onStart = { modelLabel ->
-                            _activeVoiceBackend.value = "$modelLabel (${mode.displayName})"
+                        cacheKey = cacheKey,
+                        onStart = {
+                            _activeVoiceBackend.value = "GOOGLE SAFETY TTS (${mode.geminiVoiceName.uppercase()})"
                             _isSpeaking.value = true
                         },
                         onComplete = notifyComplete
                     )
-                    if (ok) return@launch
+                    if (cloudOk) return@launch
+
+                    // Priority 3: User Direct Gemini API Cloud Voice (if user supplied a Gemini API key)
+                    val userKey = userGeminiApiKey
+                    if (userKey.isNotBlank()) {
+                        val directOk = geminiDirectTts.speakWithDirectTts(
+                            apiKey = userKey,
+                            text = cleaned,
+                            mode = mode,
+                            emotion = emotion,
+                            cacheKey = cacheKey,
+                            onStart = { modelLabel ->
+                                _activeVoiceBackend.value = "$modelLabel (${mode.geminiVoiceName.uppercase()})"
+                                _isSpeaking.value = true
+                            },
+                            onComplete = notifyComplete
+                        )
+                        if (directOk) return@launch
+                    }
+
+                    // Priority 4: Secondary ElevenLabs HD backup if user toggled preferElevenLabs off
+                    if (!preferElevenLabs && hasElevenLabs) {
+                        val backupOk = elevenLabs.speak(
+                            text = cleaned,
+                            mode = mode,
+                            emotion = emotion,
+                            overrideKey = userElevenLabsApiKey,
+                            cacheKey = cacheKey,
+                            onStart = { modelLabel ->
+                                _activeVoiceBackend.value = "$modelLabel (${mode.displayName})"
+                                _isSpeaking.value = true
+                            },
+                            onComplete = notifyComplete
+                        )
+                        if (backupOk) return@launch
+                    }
+                } else {
+                    DiagnosticLogBuffer.recordInfo("VoiceEngine", "Device offline; routing directly to Local Google Voice.")
                 }
 
-                // Priority 2: Direct Gemini API Natural Cloud Voice (2.5-preview-tts / 3.1 / 3.8)
-                val userKey = userGeminiApiKey
-                if (userKey.isNotBlank()) {
-                    val directOk = geminiDirectTts.speakWithDirectTts(
-                        apiKey = userKey,
-                        text = cleaned,
-                        mode = mode,
-                        emotion = emotion,
-                        onStart = { modelLabel ->
-                            _activeVoiceBackend.value = "$modelLabel (${mode.geminiVoiceName.uppercase()})"
-                            _isSpeaking.value = true
-                        },
-                        onComplete = notifyComplete
+                // Priority 5: Offline high-quality Google TTS fallback FIFO Queue
+                if (!strictCloudOnly) {
+                    localTts.enqueue(
+                        utterance = TtsQueuedUtterance(
+                            id = newUtteranceId(),
+                            text = cleaned,
+                            localeTag = preferredLocaleTag,
+                            rate = (mode.ttsRate * userSpeechRate).coerceIn(0.6f, 1.8f),
+                            pitch = (mode.ttsPitch * userSpeechPitch).coerceIn(0.6f, 1.6f),
+                            isFemaleVoice = mode.isFemaleVoice,
+                            onStart = {
+                                _activeVoiceBackend.value = "${localTts.currentEngineLabel()} ($preferredLocaleTag)"
+                                _isSpeaking.value = true
+                            },
+                            onComplete = notifyComplete
+                        ),
+                        interruptExisting = interruptQueueOnNewCommand
                     )
-                    if (directOk) return@launch
-                }
-
-                // Priority 3: Firebase AI Logic Gemini Natural Cloud Voice (zero API key)
-                val cloudOk = geminiCloudTts.speak(
-                    text = cleaned,
-                    mode = mode,
-                    emotion = emotion,
-                    onStart = {
-                        _activeVoiceBackend.value = "GEMINI CLOUD (${mode.geminiVoiceName.uppercase()})"
-                        _isSpeaking.value = true
-                    },
-                    onComplete = notifyComplete
-                )
-                if (cloudOk) return@launch
-
-                // Priority 4: Secondary ElevenLabs HD backup
-                if (!preferElevenLabs && hasElevenLabs) {
-                    val backupOk = elevenLabs.speak(
-                        text = cleaned,
-                        mode = mode,
-                        emotion = emotion,
-                        overrideKey = userElevenLabsApiKey,
-                        onStart = { modelLabel ->
-                            _activeVoiceBackend.value = "$modelLabel (${mode.displayName})"
-                            _isSpeaking.value = true
-                        },
-                        onComplete = notifyComplete
-                    )
-                    if (backupOk) return@launch
+                    return@launch
                 }
 
                 _isSpeaking.value = false
                 _activeVoiceBackend.value = "CLOUD VOICE UNAVAILABLE"
-                onErrorMessage("Natural cloud voice unavailable — check internet or enter Gemini / ElevenLabs key in Access Center.")
+                DiagnosticLogBuffer.recordWarn("VoiceEngine", "Cloud voice unavailable and offline fallback disabled.")
+                onErrorMessage("Natural cloud voice unavailable — check internet or disable Strict Cloud Voice.")
+                onFinished?.invoke()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 _isSpeaking.value = false
                 _activeVoiceBackend.value = "CLOUD VOICE UNAVAILABLE"
+                DiagnosticLogBuffer.recordError("VoiceEngine", "Voice playback error", e)
                 onErrorMessage("Cloud voice request failed. Check network or API key.")
+                onFinished?.invoke()
             }
         }
     }
 
-    fun stopSpeaking() {
+    suspend fun prewarmActivationClips(localeTag: String) {
+        if (!isNetworkAvailable()) return
+        for (mode in CoreVisualMode.entries) {
+            val phrase = sanitizeForSpeech(mode.activatedPhraseFor(localeTag))
+            val key = activationCacheKey(mode, localeTag, AgentEmotion.CALM)
+            runCatching {
+                prewarmCloudTts.prewarmCache(
+                    text = phrase,
+                    mode = mode,
+                    emotion = AgentEmotion.CALM,
+                    cacheKey = key
+                )
+            }
+        }
+    }
+
+    fun activationCacheKey(
+        mode: CoreVisualMode,
+        localeTag: String,
+        emotion: AgentEmotion = AgentEmotion.CALM
+    ): String {
+        val lang = when {
+            localeTag.startsWith("bn", ignoreCase = true) -> "bn"
+            localeTag.startsWith("hi", ignoreCase = true) -> "hi"
+            else -> "en"
+        }
+        return "act_v3_${mode.name}_${lang}_${emotion.name}"
+    }
+
+    private fun stopActivePlaybackInternal(abandonAudioFocus: Boolean) {
         speakJob?.cancel()
         geminiDirectTts.stop()
         geminiCloudTts.stop()
         elevenLabs.stop()
+        localTts.stopAndClear()
+        if (abandonAudioFocus) {
+            audioFocus.abandonFocus()
+        }
         _isSpeaking.value = false
+    }
+
+    fun stopSpeaking() {
+        stopActivePlaybackInternal(abandonAudioFocus = true)
     }
 
     fun release() {
@@ -346,6 +484,8 @@ class VoiceEngine(
         geminiDirectTts.stop()
         geminiCloudTts.stop()
         elevenLabs.stop()
+        localTts.release()
+        audioFocus.abandonFocus()
         mainHandler.post {
             try {
                 recognizer?.destroy()

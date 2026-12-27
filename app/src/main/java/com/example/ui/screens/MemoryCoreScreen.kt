@@ -26,10 +26,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
@@ -60,6 +62,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.AgentCapabilities
@@ -107,6 +110,8 @@ fun MemoryCoreScreen(
     onGenerateDailyBrief: () -> Unit,
     onExportMemoriesJson: () -> String,
     onExportCopied: () -> Unit,
+    onExportBackupZip: (passphrase: String) -> Unit = {},
+    onImportBackupZip: (passphrase: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val accents = LocalHudAccents.current
@@ -118,6 +123,8 @@ fun MemoryCoreScreen(
     var showAgentMatrix by rememberSaveable { mutableStateOf(true) }
     var showEditor by remember { mutableStateOf(false) }
     var showVideoDialog by remember { mutableStateOf(false) }
+    var backupZipDialogMode by remember { mutableStateOf<String?>(null) } // "EXPORT" or "IMPORT"
+    var zipPassphrase by remember { mutableStateOf("") }
     var editingEntry by remember { mutableStateOf<MemoryEntry?>(null) }
     var pendingDraft by remember { mutableStateOf<Pair<Triple<String, String, MemoryCategory>, String>?>(null) }
 
@@ -189,9 +196,9 @@ fun MemoryCoreScreen(
                         )
                         Text(
                             text = when (selectedTab) {
-                                0 -> "ব্যক্তিগত তথ্য ও স্মৃতি সংরক্ষণ"
-                                1 -> "কনটেন্ট প্রোডাকশন ও ডেইলি ব্রিফ"
-                                else -> "টেলিমেট্রি ও অ্যাকশন হিস্ট্রি"
+                                0 -> "Personal Context & Approved Memories"
+                                1 -> "Content Production & Daily Briefs"
+                                else -> "Telemetry & Action History"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = accents.secondaryGlow
@@ -211,6 +218,24 @@ fun MemoryCoreScreen(
                             modifier = Modifier.testTag("export_memory_button")
                         ) {
                             Icon(Icons.Filled.Download, contentDescription = "Export memory JSON", tint = accents.secondaryGlow)
+                        }
+                        IconButton(
+                            onClick = {
+                                zipPassphrase = ""
+                                backupZipDialogMode = "EXPORT"
+                            },
+                            modifier = Modifier.testTag("export_zip_button")
+                        ) {
+                            Icon(Icons.Filled.FolderZip, contentDescription = "Export encrypted ZIP backup", tint = accents.primaryGlow)
+                        }
+                        IconButton(
+                            onClick = {
+                                zipPassphrase = ""
+                                backupZipDialogMode = "IMPORT"
+                            },
+                            modifier = Modifier.testTag("import_zip_button")
+                        ) {
+                            Icon(Icons.Filled.UploadFile, contentDescription = "Restore ZIP backup", tint = StatusEmerald)
                         }
                     }
                     StatusBadge(
@@ -257,7 +282,7 @@ fun MemoryCoreScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             if (selectedTab == 0) {
-                // 5-Agent Role & Responsibility Matrix ("কার কী কাজ")
+                // 5-Agent Role & Responsibility Matrix
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -266,7 +291,7 @@ fun MemoryCoreScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "৫ এজেন্টের কাজ ও দায়িত্ব (ROLE MATRIX)",
+                        text = "5-AGENT ROLE MATRIX",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = accents.secondaryGlow
                     )
@@ -321,13 +346,13 @@ fun MemoryCoreScreen(
                                         }
                                     }
                                     Text(
-                                        text = spec.titleBn,
+                                        text = spec.titleEn,
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = HudWhite,
                                         maxLines = 1
                                     )
                                     Text(
-                                        text = spec.summaryBn,
+                                        text = spec.summaryEn,
                                         style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
                                         color = HudSilver,
                                         maxLines = 3
@@ -729,6 +754,55 @@ fun MemoryCoreScreen(
                 showVideoDialog = false
             },
             onDismiss = { showVideoDialog = false }
+        )
+    }
+
+    backupZipDialogMode?.let { zipMode ->
+        AlertDialog(
+            onDismissRequest = { backupZipDialogMode = null },
+            containerColor = ObsidianCard,
+            title = {
+                Text(
+                    if (zipMode == "EXPORT") "Export ZIP Backup" else "Restore ZIP Backup",
+                    color = HudWhite
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (zipMode == "EXPORT") {
+                            "Optional AES-256 passphrase. Leave blank for plain readable ZIP (memories + pipeline + tasks + diagnostics)."
+                        } else {
+                            "Enter the passphrase if this ZIP archive was encrypted, or leave blank for plain ZIP."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = HudSilver
+                    )
+                    OutlinedTextField(
+                        value = zipPassphrase,
+                        onValueChange = { zipPassphrase = it },
+                        label = { Text("Passphrase (Optional)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("zip_passphrase_input")
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val pass = zipPassphrase
+                        backupZipDialogMode = null
+                        if (zipMode == "EXPORT") onExportBackupZip(pass) else onImportBackupZip(pass)
+                    },
+                    modifier = Modifier.testTag("zip_confirm_button")
+                ) {
+                    Text(if (zipMode == "EXPORT") "SAVE ZIP" else "SELECT ZIP", color = StatusEmerald)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { backupZipDialogMode = null }) { Text("CANCEL", color = HudSilver) }
+            }
         )
     }
 

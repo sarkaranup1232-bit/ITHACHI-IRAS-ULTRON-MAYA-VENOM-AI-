@@ -200,7 +200,7 @@ fun FloatingAssistantOverlayContent(
                     border = BorderStroke(1.dp, accents.primaryGlow.copy(alpha = 0.85f))
                 ) {
                     Text(
-                        text = "বন্ধ করতে আরও ${5 - backdropTapCount} বার ট্যাপ করুন • Tap ${5 - backdropTapCount}× to close",
+                        text = "Tap ${5 - backdropTapCount}× to close",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = HudWhite,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -657,7 +657,7 @@ fun FloatingAssistantOverlayContent(
                                 if (draftText.isEmpty()) {
                                     Text(
                                         text = when (mode) {
-                                            CoreVisualMode.MAYA -> "মায়াকে বলুন বা লিখুন…"
+                                            CoreVisualMode.MAYA -> "Speak or type to MAYA…"
                                             CoreVisualMode.IRIS -> "Ask IRIS or search live…"
                                             CoreVisualMode.ULTRON -> "ULTRON directive…"
                                             CoreVisualMode.ITACHI -> "ITACHI audit / query…"

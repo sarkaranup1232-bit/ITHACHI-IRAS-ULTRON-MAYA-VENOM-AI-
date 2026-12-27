@@ -49,14 +49,14 @@ class PermissionInspector(private val context: Context) {
             PermissionStatusItem(
                 id = "mic",
                 title = "Microphone (Live Voice)",
-                explanation = "বাংলা, হিন্দি ও ইংরেজি ভয়েস কমান্ড এবং যেকোনো এজেন্টকে ডাকার জন্য প্রয়োজন।",
+                explanation = "Required for multilingual voice commands (English, Bengali, Hindi) and waking any agent.",
                 isGranted = micGranted,
                 runtimePermission = Manifest.permission.RECORD_AUDIO
             ),
             PermissionStatusItem(
                 id = "notifications",
                 title = "Notifications (Live Guard)",
-                explanation = "স্ট্যাটাস বারে Live Guard ও অডিও কন্ট্রোল চালু রাখার জন্য প্রয়োজন।",
+                explanation = "Keeps Live Guard and quick audio controls active in the notification bar.",
                 isGranted = notifGranted,
                 runtimePermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     Manifest.permission.POST_NOTIFICATIONS
@@ -65,56 +65,56 @@ class PermissionInspector(private val context: Context) {
             PermissionStatusItem(
                 id = "accessibility",
                 title = "Accessibility (Full Screen Control)",
-                explanation = "Home, Back, Recents, Scroll, Tap, Screenshot ও Screen Lock করার জন্য আবশ্যক।",
+                explanation = "Required for Home, Back, Recents, Scroll, Tap, Screenshot, and Screen Lock actions.",
                 isGranted = accessibilityEnabled,
                 requiresSpecialSettings = true
             ),
             PermissionStatusItem(
                 id = "overlay",
                 title = "Floating Gemini Overlay",
-                explanation = "যেকোনো অ্যাপ স্ক্রল করার সময় ফ্লোটিং নিয়ন অর্‌ব ও ভয়েস বার ভাসিয়ে রাখতে অনুমতি দিন।",
+                explanation = "Allows the floating neon orb and voice bar to hover cleanly over other apps.",
                 isGranted = overlayGranted,
                 requiresSpecialSettings = true
             ),
             PermissionStatusItem(
                 id = "notif_listener",
                 title = "Notification Access (WhatsApp / Alerts)",
-                explanation = "MAYA-কে WhatsApp ও গুরুত্বপূর্ণ অ্যালার্ট পড়ে শোনাতে সাহায্য করে।",
+                explanation = "Lets MAYA summarize important WhatsApp and system alerts on demand.",
                 isGranted = notifAccess,
                 requiresSpecialSettings = true
             ),
             PermissionStatusItem(
                 id = "write_settings",
                 title = "Modify System Settings (Brightness / Audio)",
-                explanation = "ভয়েস কমান্ডে ডিসপ্লে ব্রাইটনেস ও সিস্টেম সেটিংস নিয়ন্ত্রণের অনুমতি।",
+                explanation = "Allows voice and tile commands to adjust display brightness and system settings.",
                 isGranted = writeSettingsGranted,
                 requiresSpecialSettings = true
             ),
             PermissionStatusItem(
                 id = "dnd_policy",
                 title = "Do Not Disturb Control (Focus Shield)",
-                explanation = "ITACHI Focus Shield চালু হলে ফোন স্বয়ংক্রিয়ভাবে Silent/DND করার অনুমতি।",
+                explanation = "Allows ITACHI Focus Shield to toggle Do Not Disturb and Silent mode automatically.",
                 isGranted = dndGranted,
                 requiresSpecialSettings = true
             ),
             PermissionStatusItem(
                 id = "assistant_role",
                 title = "Default Digital Assistant",
-                explanation = "নেভিগেশন বার ধরে রাখলে অ্যাপ না খুলেই হোম পেজে লিকুইড গ্লাস অরবিট ভাসাতে MOUSOMI AI একবার সিলেক্ট করুন।",
+                explanation = "Select MOUSOMI AI to summon the Liquid Glass Orbit from any screen via navigation hold.",
                 isGranted = assistantRoleHeld,
                 requiresSpecialSettings = true
             ),
             PermissionStatusItem(
                 id = "battery",
                 title = "Battery Optimization Exemption",
-                explanation = "ব্যাকগ্রাউন্ড ভয়েস ও ফ্লোটিং অর্‌ব যেন সিস্টেম বন্ধ না করে তার জন্য অত্যাবশ্যক।",
+                explanation = "Prevents Android from putting background voice wake and Live Guard to sleep.",
                 isGranted = batteryUnrestricted,
                 requiresSpecialSettings = true
             ),
             PermissionStatusItem(
                 id = "bluetooth",
                 title = "Bluetooth & Audio Devices",
-                explanation = "হেডসেট, ইয়ারবাড ও ব্লুটুথ অডিও কানেকশন শনাক্ত করার জন্য।",
+                explanation = "Detects headset, earbuds, and Bluetooth audio routing for crystal-clear voice.",
                 isGranted = btGranted,
                 runtimePermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Manifest.permission.BLUETOOTH_CONNECT
@@ -123,42 +123,42 @@ class PermissionInspector(private val context: Context) {
             PermissionStatusItem(
                 id = "location",
                 title = "Location (Live Weather)",
-                explanation = "আপনার শহরের লাইভ তাপমাত্রা ও আবহাওয়া দেখানোর জন্য প্রয়োজন।",
+                explanation = "Used to fetch accurate live weather and temperature for your city.",
                 isGranted = locationGranted,
                 runtimePermission = Manifest.permission.ACCESS_COARSE_LOCATION
             ),
             PermissionStatusItem(
                 id = "camera",
                 title = "Camera & Flashlight Torch",
-                explanation = "IRIS ভিশন স্ক্যান এবং ফ্ল্যাশলাইট টর্চ অন/অফ করার জন্য।",
+                explanation = "Used for IRIS visual scanner and quick flashlight torch toggle.",
                 isGranted = cameraGranted,
                 runtimePermission = Manifest.permission.CAMERA
             ),
             PermissionStatusItem(
                 id = "contacts",
                 title = "Contacts Lookup",
-                explanation = "ভয়েসে নাম বললে কল করার আগে কনট্যাক্ট খুঁজে বের করার জন্য।",
+                explanation = "Matches contact names safely before confirming calls or messages.",
                 isGranted = contactsGranted,
                 runtimePermission = Manifest.permission.READ_CONTACTS
             ),
             PermissionStatusItem(
                 id = "call_phone",
                 title = "Phone Call (Approval Gated)",
-                explanation = "আপনার অনুমতির পর সরাসরি কল ডায়াল করার জন্য।",
+                explanation = "Places calls only after your explicit approval confirmation.",
                 isGranted = callGranted,
                 runtimePermission = Manifest.permission.CALL_PHONE
             ),
             PermissionStatusItem(
                 id = "screen_capture",
                 title = "Screen Capture Session (IRIS)",
-                explanation = "IRIS-এর মাধ্যমে লাইভ স্ক্রিন বিশ্লেষণ সেশন চালানোর অনুমতি।",
+                explanation = "Allows IRIS to analyze live screen captures with step-by-step targets.",
                 isGranted = screenShareActive,
                 requiresSpecialSettings = true
             ),
             PermissionStatusItem(
                 id = "guard_service",
                 title = "Foreground Live Guard",
-                explanation = "নোটিফিকেশন ট্রে থেকে কুইক-অ্যাক্সেস গার্ড সার্ভিস সক্রিয় রাখে।",
+                explanation = "Keeps the Live Guard service and quick-access trigger active in the system tray.",
                 isGranted = guardServiceActive,
                 requiresSpecialSettings = true
             )
@@ -268,40 +268,6 @@ class PermissionInspector(private val context: Context) {
         } else {
             null
         }
-    }
-
-    fun isDefaultDialer(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_DIALER) == true
-        } else {
-            false
-        }
-    }
-
-    fun createDialerRoleIntent(): Intent? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val rm = context.getSystemService(RoleManager::class.java)
-            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER) && !rm.isRoleHeld(RoleManager.ROLE_DIALER)) {
-                rm.createRequestRoleIntent(RoleManager.ROLE_DIALER)
-            } else null
-        } else null
-    }
-
-    fun isDefaultCallScreener(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true
-        } else {
-            false
-        }
-    }
-
-    fun createCallScreeningRoleIntent(): Intent? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val rm = context.getSystemService(RoleManager::class.java)
-            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) && !rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) {
-                rm.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
-            } else null
-        } else null
     }
 
     fun openOverlaySettings() {

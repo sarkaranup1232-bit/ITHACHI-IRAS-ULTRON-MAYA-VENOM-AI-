@@ -76,11 +76,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Schedule
+import com.example.core.AppIconPreset
 import com.example.core.HudSound
 import com.example.core.PermissionStatusItem
 import com.example.core.SocialPlatform
 import com.example.data.AutonomyMode
 import com.example.data.DisciplineMode
+import com.example.data.GreetingStyle
+import com.example.data.OrbitPreferences
+import com.example.data.ThemeSurfacePreset
 import com.example.ui.OrbitUiState
 import com.example.ui.components.HudGlassCard
 import com.example.ui.components.StatusBadge
@@ -133,8 +139,20 @@ fun AccessCenterScreen(
     onAuditionVoice: (CoreVisualMode) -> Unit,
     onPreviewSound: (HudSound) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
-    onOpenMayaDialer: () -> Unit,
     onPickAndShareSocial: (SocialPlatform) -> Unit,
+    onOpenAutomationHub: () -> Unit = {},
+    onOpenBugHunter: () -> Unit = {},
+    onReplayWakeDemo: () -> Unit = {},
+    onSelectGreetingStyle: (GreetingStyle) -> Unit = {},
+    onSelectThemePreset: (ThemeSurfacePreset) -> Unit = {},
+    onSelectAppIcon: (AppIconPreset) -> Unit = {},
+    onWaveformChange: (sizeDp: Float, strokeDp: Float, speed: Float) -> Unit = { _, _, _ -> },
+    onToggleChimeBeforeTts: (Boolean) -> Unit = {},
+    onToggleInterruptQueue: (Boolean) -> Unit = {},
+    onSpeechRateChange: (Float) -> Unit = {},
+    onSpeechPitchChange: (Float) -> Unit = {},
+    onToggleCallFocusStop: (Boolean) -> Unit = {},
+    onToggleMediaFocusPause: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val accents = LocalHudAccents.current
@@ -145,14 +163,31 @@ fun AccessCenterScreen(
     var showGeminiKey by remember { mutableStateOf(false) }
     var showElevenLabsKey by remember { mutableStateOf(false) }
     var showA11yDisclosure by remember { mutableStateOf(false) }
+    var pendingPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pinEntryDraft by remember { mutableStateOf("") }
+    var pinMismatch by remember { mutableStateOf(false) }
+
+    fun runWithOptionalPin(action: () -> Unit) {
+        if (settings.accessPinHash.isBlank()) {
+            action()
+        } else {
+            pinEntryDraft = ""
+            pinMismatch = false
+            pendingPinAction = action
+        }
+    }
 
     val locales = listOf(
-        "bn-BD" to "বাংলা",
-        "hi-IN" to "हिन्दी",
-        "en-US" to "English"
+        "en-US" to "English (US)",
+        "en-IN" to "English (IN)",
+        "bn-BD" to "Bengali (BD)",
+        "bn-IN" to "Bengali (IN)",
+        "hi-IN" to "Hindi (IN)"
     )
     val previewSounds = listOf(
         HudSound.STARTUP_ASSEMBLY,
+        HudSound.SCIENTIFIC_OPEN,
+        HudSound.APP_WARP_LAUNCH,
         HudSound.ITACHI_ACTIVATE,
         HudSound.ITACHI_LOCK,
         HudSound.MECHA_SHATTER,
@@ -211,7 +246,7 @@ fun AccessCenterScreen(
                     )
                     val grantedCount = uiState.permissions.count { it.isGranted }
                     Text(
-                        text = "$grantedCount/${uiState.permissions.size} ফোন কন্ট্রোল পারমিশন সক্রিয়",
+                        text = "$grantedCount/${uiState.permissions.size} Phone Control Permissions Active",
                         style = MaterialTheme.typography.labelSmall,
                         color = accents.secondaryGlow
                     )
@@ -377,7 +412,136 @@ fun AccessCenterScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Linked Companion MAYA Dialer & Zero-Permission Social Media Upload Hub
+        // EVI 1.0.4 Suite: Wake Demo, Theme Presets, Icon Switcher, Waveform & Automation/Bug Hunter Hubs
+        HudGlassCard(
+            highlightBorder = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 680.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "EVI 1.0.4 • DEMO, VISUALS & AUTOMATION",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        .neonGlow(accents.primaryGlow, blur = 12f, alpha = 0.78f),
+                    color = HudWhite
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { runWithOptionalPin(onOpenAutomationHub) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accents.primaryGlow.copy(alpha = 0.24f), contentColor = HudWhite),
+                        border = BorderStroke(1.dp, accents.primaryGlow),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("open_automation_hub_button")
+                    ) {
+                        Icon(Icons.Filled.Schedule, contentDescription = null, tint = accents.primaryGlow, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("MODES & TASKS", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+                    }
+                    Button(
+                        onClick = { runWithOptionalPin(onOpenBugHunter) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accents.secondaryGlow.copy(alpha = 0.24f), contentColor = HudWhite),
+                        border = BorderStroke(1.dp, accents.secondaryGlow),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("open_bug_hunter_button")
+                    ) {
+                        Icon(Icons.Filled.BugReport, contentDescription = null, tint = accents.secondaryGlow, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("BUG HUNTER", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+                    }
+                }
+
+                Button(
+                    onClick = onReplayWakeDemo,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = accents.primaryGlow, contentColor = ObsidianVoid),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("replay_wake_demo_button")
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("REPLAY 11:06 WAKE-UP DEMO", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                }
+
+                Text("GREETING STYLE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = accents.secondaryGlow)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GreetingStyle.entries.forEach { style ->
+                        val selected = settings.greetingStyle == style
+                        Surface(
+                            onClick = { onSelectGreetingStyle(style) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) accents.primaryGlow.copy(alpha = 0.24f) else ObsidianVoid.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, if (selected) accents.primaryGlow else accents.cardBorder),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                Text(style.label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (selected) HudWhite else HudSilver)
+                            }
+                        }
+                    }
+                }
+
+                Text("THEME SURFACE PRESET", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = accents.secondaryGlow)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ThemeSurfacePreset.entries.forEach { preset ->
+                        val selected = settings.themeSurfacePreset == preset
+                        Surface(
+                            onClick = { onSelectThemePreset(preset) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) accents.secondaryGlow.copy(alpha = 0.24f) else ObsidianVoid.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, if (selected) accents.secondaryGlow else accents.cardBorder),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("theme_preset_${preset.name.lowercase()}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(preset.label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (selected) HudWhite else HudSilver)
+                            }
+                        }
+                    }
+                }
+
+                Text("APP ICON SWITCHER", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = accents.secondaryGlow)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppIconPreset.entries.forEach { preset ->
+                        val selected = settings.appIconPreset.equals(preset.id, ignoreCase = true)
+                        Surface(
+                            onClick = { onSelectAppIcon(preset) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) accents.primaryGlow.copy(alpha = 0.24f) else ObsidianVoid.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, if (selected) accents.primaryGlow else accents.cardBorder),
+                            modifier = Modifier.height(48.dp).testTag("app_icon_${preset.id.lowercase()}")
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                Text(preset.label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (selected) HudWhite else HudSilver)
+                            }
+                        }
+                    }
+                }
+
+                Text("ORB WAVEFORM: SIZE ${settings.waveformSizeDp.toInt()}dp • STROKE ${String.format("%.1f", settings.waveformStrokeDp)}dp • SPEED ${String.format("%.1fx", settings.waveformSpeed)}", style = MaterialTheme.typography.labelSmall, color = HudWhite)
+                Slider(
+                    value = settings.waveformSizeDp,
+                    onValueChange = { onWaveformChange(it, settings.waveformStrokeDp, settings.waveformSpeed) },
+                    valueRange = 140f..300f,
+                    colors = SliderDefaults.colors(thumbColor = accents.primaryGlow, activeTrackColor = accents.primaryGlow)
+                )
+                Slider(
+                    value = settings.waveformStrokeDp,
+                    onValueChange = { onWaveformChange(settings.waveformSizeDp, it, settings.waveformSpeed) },
+                    valueRange = 1.5f..8f,
+                    colors = SliderDefaults.colors(thumbColor = accents.secondaryGlow, activeTrackColor = accents.secondaryGlow)
+                )
+                Slider(
+                    value = settings.waveformSpeed,
+                    onValueChange = { onWaveformChange(settings.waveformSizeDp, settings.waveformStrokeDp, it) },
+                    valueRange = 0.5f..2.0f,
+                    colors = SliderDefaults.colors(thumbColor = StatusEmerald, activeTrackColor = StatusEmerald)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Zero-Permission Social Media Share Hub (Android Photo Picker)
         HudGlassCard(
             highlightBorder = true,
             modifier = Modifier
@@ -391,38 +555,20 @@ fun AccessCenterScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.Call, contentDescription = null, tint = accents.primaryGlow)
+                        Icon(Icons.Filled.Hub, contentDescription = null, tint = accents.primaryGlow)
                         Text(
-                            text = "MAYA DIALER & SOCIAL HUB",
+                            text = "SOCIAL MEDIA SHARE HUB",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                                 .neonGlow(accents.primaryGlow, blur = 12f, alpha = 0.78f),
                             color = HudWhite
                         )
                     }
-                    StatusBadge(label = "LINKED APP", activeColor = StatusEmerald)
+                    StatusBadge(label = "PHOTO PICKER", activeColor = StatusEmerald)
                 }
                 Text(
-                    text = "MAYA Dialer আলাদা হোম-স্ক্রিন আইকন হিসেবে এই অ্যাপের সাথে যুক্ত (একই Room মেমোরি ও Contacts শেয়ার করে)। নন-রুট Android সীমাবদ্ধতা অনুযায়ী গোপন কল রেকর্ডিং বা অডিও ইনজেকশন সম্ভব নয়।",
+                    text = "Select media via Android Photo Picker and share directly to Instagram, YouTube, or Facebook (zero storage permission required).",
                     style = MaterialTheme.typography.labelSmall,
                     color = HudSilver
-                )
-                Button(
-                    onClick = onOpenMayaDialer,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accents.primaryGlow, contentColor = ObsidianVoid),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("open_maya_dialer_button")
-                ) {
-                    Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("OPEN MAYA DIALER (PHONE APP)", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-                }
-                Text(
-                    text = "মিডিয়া সিলেক্ট করে সরাসরি পোস্ট করুন (Photo Picker — জিরো স্টোরেজ পারমিশন):",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = HudMuted
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
@@ -582,7 +728,7 @@ fun AccessCenterScreen(
                 }
 
                 Text(
-                    text = "নিজের Gemini API key বসালে সাথে সাথে Google Search রিয়েল-টাইম ডেটা ও Gemini 3.8 Cloud Voice চালু হবে। ফাস্ট ফ্রি মডেল প্রিসেট: gemini-2.5-flash, gemini-3.5-flash-lite, gemini-3.8-flash-tts, gemini-3.1-flash-tts-preview।",
+                    text = "Firebase AI Logic is active natively — Google Cloud TTS (gemini-3.1-flash-tts-preview) and Live AI work out of the box without any separate key. You may optionally save a personal Gemini API key below.",
                     style = MaterialTheme.typography.labelSmall,
                     color = HudSilver
                 )
@@ -661,7 +807,7 @@ fun AccessCenterScreen(
                 }
 
                 Text(
-                    text = "নিরাপত্তা: এই key শুধুমাত্র আপনার ফোনের লোকাল অ্যাপ মেমোরিতে (DataStore) সংরক্ষিত থাকে এবং কখনো পাবলিক APK বা সার্ভারে শেয়ার হয় না।",
+                    text = "Privacy: This key stays strictly in your device's local DataStore memory and is never bundled in APKs or shared with external servers.",
                     style = MaterialTheme.typography.labelSmall,
                     color = HudMuted
                 )
@@ -700,7 +846,7 @@ fun AccessCenterScreen(
                 }
 
                 Text(
-                    text = "ন্যাচারাল হিউম্যান বাংলা, ইংরেজি ও হিন্দি ভয়েসের জন্য (eleven_multilingual_v2 + eleven_flash_v2_5) আপনার ElevenLabs API Key এখানে সেভ করুন।",
+                    text = "Save your ElevenLabs API key for studio-grade multilingual voices across English, Bengali, and Hindi (eleven_multilingual_v2 + eleven_flash_v2_5).",
                     style = MaterialTheme.typography.labelSmall,
                     color = HudSilver
                 )
@@ -811,9 +957,13 @@ fun AccessCenterScreen(
                 }
 
                 Text(
-                    text = "Primary: ElevenLabs HD + Gemini Cloud TTS (gemini-2.5-flash-preview-tts, 3.1 & 3.8). Robotic Android TTS permanently disabled — MAYA: Kore ♀ | ULTRON: Orus ♂, IRIS: Fenrir ♂, VENOM: Charon ♂, ITACHI: Puck ♂.",
+                    text = "Priority 1: Cloud ElevenLabs HD (if key set) → Priority 2: Google Firebase Safety TTS (built-in keyless studio voice + Ghostly Symbiote DSP) → MAYA: Kore ♀, ULTRON: Fenrir ♂, IRIS: Puck ♂, VENOM: Charon 👻, ITACHI: Orus ♂.",
                     style = MaterialTheme.typography.labelSmall,
                     color = HudSilver
+                )
+                StatusBadge(
+                    label = if (settings.hasVoiceApiKey) "ACTIVATION VOICE: API KEY ARMED" else "ACTIVATION VOICE: ADD API KEY TO SPEAK",
+                    activeColor = if (settings.hasVoiceApiKey) StatusEmerald else StatusAmber
                 )
 
                 Text("AUDITION VOICE PER CORE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = accents.secondaryGlow)
@@ -845,12 +995,17 @@ fun AccessCenterScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Natural Cloud Voice Lock (Zero Android TTS)", style = MaterialTheme.typography.bodyMedium, color = HudWhite)
-                        Text("Strictly uses Gemini & ElevenLabs studio voices — offline Android voice disabled.", style = MaterialTheme.typography.labelSmall, color = HudSilver)
+                        Text("Strict Cloud Voice Only", style = MaterialTheme.typography.bodyMedium, color = HudWhite)
+                        Text(
+                            if (settings.strictCloudVoiceOnly) "Cloud voices only — offline Android TTS disabled."
+                            else "Cloud TTS first, automatic Offline Google TTS fallback.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HudSilver
+                        )
                     }
                     Switch(
-                        checked = true,
-                        onCheckedChange = { onToggleStrictCloudVoice(true) },
+                        checked = settings.strictCloudVoiceOnly,
+                        onCheckedChange = onToggleStrictCloudVoice,
                         colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = StatusEmerald)
                     )
                 }
@@ -880,7 +1035,73 @@ fun AccessCenterScreen(
                     )
                 }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Play Wake Chime Before TTS", style = MaterialTheme.typography.bodyMedium, color = HudWhite)
+                    Switch(
+                        checked = settings.playChimeBeforeTts,
+                        onCheckedChange = onToggleChimeBeforeTts
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Interrupt Speech on New Command (Off = FIFO)", style = MaterialTheme.typography.bodyMedium, color = HudWhite)
+                    Switch(
+                        checked = settings.ttsInterruptOnNewCommand,
+                        onCheckedChange = onToggleInterruptQueue
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Stop & Release TTS on Incoming Call", style = MaterialTheme.typography.bodyMedium, color = HudWhite)
+                    Switch(
+                        checked = settings.callFocusStopAndRelease,
+                        onCheckedChange = onToggleCallFocusStop
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Pause Media During Voice (Off = Duck)", style = MaterialTheme.typography.bodyMedium, color = HudWhite)
+                    Switch(
+                        checked = settings.mediaFocusPause,
+                        onCheckedChange = onToggleMediaFocusPause
+                    )
+                }
+
+                Text("TTS SPEED ${String.format("%.2fx", settings.ttsSpeechRate)} • PITCH ${String.format("%.2fx", settings.ttsSpeechPitch)}", style = MaterialTheme.typography.labelSmall, color = HudWhite)
+                Slider(
+                    value = settings.ttsSpeechRate,
+                    onValueChange = onSpeechRateChange,
+                    valueRange = 0.6f..1.8f,
+                    colors = SliderDefaults.colors(thumbColor = accents.primaryGlow, activeTrackColor = accents.primaryGlow)
+                )
+                Slider(
+                    value = settings.ttsSpeechPitch,
+                    onValueChange = onSpeechPitchChange,
+                    valueRange = 0.6f..1.6f,
+                    colors = SliderDefaults.colors(thumbColor = accents.secondaryGlow, activeTrackColor = accents.secondaryGlow)
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     locales.forEach { (tag, label) ->
                         val selected = settings.voiceLocaleTag == tag
                         Surface(
@@ -888,11 +1109,9 @@ fun AccessCenterScreen(
                             shape = RoundedCornerShape(12.dp),
                             color = if (selected) accents.primaryGlow.copy(alpha = 0.22f) else ObsidianVoid.copy(alpha = 0.6f),
                             border = BorderStroke(1.dp, if (selected) accents.primaryGlow else accents.cardBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
+                            modifier = Modifier.height(48.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                                 Text(label, style = MaterialTheme.typography.bodyMedium, color = if (selected) HudWhite else HudSilver)
                             }
                         }
@@ -1141,6 +1360,50 @@ fun AccessCenterScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showA11yDisclosure = false }) { Text("CANCEL", color = HudSilver) }
+            }
+        )
+    }
+
+    if (pendingPinAction != null) {
+        AlertDialog(
+            onDismissRequest = { pendingPinAction = null },
+            containerColor = ObsidianCard,
+            title = { Text("Enter Access PIN", color = HudWhite) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Enter your EVI Access PIN to open sensitive hub controls.", style = MaterialTheme.typography.bodySmall, color = HudSilver)
+                    OutlinedTextField(
+                        value = pinEntryDraft,
+                        onValueChange = {
+                            pinEntryDraft = it
+                            pinMismatch = false
+                        },
+                        label = { Text("PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        isError = pinMismatch,
+                        modifier = Modifier.fillMaxWidth().testTag("access_pin_verify_input")
+                    )
+                    if (pinMismatch) {
+                        Text("Incorrect PIN.", color = com.example.ui.theme.StatusError, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (OrbitPreferences.hashPin(pinEntryDraft) == settings.accessPinHash) {
+                            val act = pendingPinAction
+                            pendingPinAction = null
+                            act?.invoke()
+                        } else {
+                            pinMismatch = true
+                        }
+                    }
+                ) { Text("UNLOCK", color = StatusEmerald) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPinAction = null }) { Text("CANCEL", color = HudSilver) }
             }
         )
     }

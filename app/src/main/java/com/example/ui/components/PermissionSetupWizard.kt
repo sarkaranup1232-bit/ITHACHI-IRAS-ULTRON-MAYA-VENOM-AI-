@@ -118,12 +118,12 @@ fun PermissionSetupWizard(
                         .clip(CircleShape)
                 )
 
-                val (icon, title, titleBn, detail, granted, actionText, onGrant) = when (stepIndex) {
+                val (icon, title, subtitle, detail, granted, actionText, onGrant) = when (stepIndex) {
                     0 -> StepSpec(
                         icon = Icons.Filled.Mic,
                         title = "Voice & Always-On Wake",
-                        titleBn = "ভয়েস ও লাইভ গার্ড মাইক্রোফোন",
-                        detail = "মাইক্রোফোন অনুমতি দিন যাতে বাংলা, হিন্দি ও ইংরেজিতে ITACHI, ULTRON, IRIS, MAYA বা VENOM ডাকলেই সাথে সাথে সাড়া দেয়।",
+                        subtitle = "Voice & Live Guard Microphone",
+                        detail = "Grant microphone access so ITACHI, ULTRON, IRIS, MAYA, or VENOM respond immediately in English, Bengali, or Hindi.",
                         granted = permMap["mic"]?.isGranted == true,
                         actionText = "GRANT MICROPHONE",
                         onGrant = { permMap["mic"]?.let(onConfigurePermission) }
@@ -131,8 +131,8 @@ fun PermissionSetupWizard(
                     1 -> StepSpec(
                         icon = Icons.Filled.NotificationsActive,
                         title = "Live Guard & WhatsApp Alerts",
-                        titleBn = "নোটিফিকেশন ও ব্যাকগ্রাউন্ড গার্ড",
-                        detail = "অ্যাপ বন্ধ থাকলেও ব্যাকগ্রাউন্ডে জেগে থাকতে ও MAYA-র মাধ্যমে WhatsApp মেসেজ সারাংশ শুনতে অনুমতি দিন।",
+                        subtitle = "Notifications & Background Guard",
+                        detail = "Allow notifications and Live Guard so MOUSOMI AI stays ready in the background and MAYA can summarize WhatsApp alerts.",
                         granted = (permMap["notifications"]?.isGranted == true) && (permMap["guard_service"]?.isGranted == true),
                         actionText = if (permMap["notifications"]?.isGranted != true) "ALLOW NOTIFICATIONS" else "START LIVE GUARD",
                         onGrant = {
@@ -143,8 +143,8 @@ fun PermissionSetupWizard(
                     2 -> StepSpec(
                         icon = Icons.Filled.BubbleChart,
                         title = "Floating Mini-Orb Overlay",
-                        titleBn = "স্ক্রিনের ওপর ফ্লোটিং অর্‌ব",
-                        detail = "যেকোনো অ্যাপের ওপর ছোট্ট নিয়ন অর্‌ব ভাসিয়ে রাখতে ও এক ট্যাপে ভয়েস HUD সামনে আনতে Display Over Other Apps অন করুন।",
+                        subtitle = "System-Wide Floating Orb",
+                        detail = "Enable Display Over Other Apps to float the mini-orb above any app and summon the voice HUD with one tap.",
                         granted = permMap["overlay"]?.isGranted == true,
                         actionText = "ENABLE OVERLAY",
                         onGrant = { permMap["overlay"]?.let(onConfigurePermission) }
@@ -152,8 +152,8 @@ fun PermissionSetupWizard(
                     3 -> StepSpec(
                         icon = Icons.Filled.AccessibilityNew,
                         title = "Full Phone Control (Accessibility)",
-                        titleBn = "অ্যাক্সেসিবিলিটি ফোন কন্ট্রোল",
-                        detail = "ভয়েস বা কমান্ডে হোম, ব্যাক, স্ক্রল, বাটন ট্যাপ ও স্ক্রিন লক করতে ITACHI Accessibility চালু করুন। কোনো পাসওয়ার্ড বা ব্যক্তিগত ডেটা পড়া হয় না।",
+                        subtitle = "Accessibility Phone Control",
+                        detail = "Enable Accessibility to allow voice-driven navigation, scrolling, screen reading, and screen lock. Passwords and sensitive fields are never read.",
                         granted = permMap["accessibility"]?.isGranted == true,
                         actionText = "OPEN ACCESSIBILITY",
                         onGrant = onEnableAccessibilityDirect
@@ -161,8 +161,8 @@ fun PermissionSetupWizard(
                     else -> StepSpec(
                         icon = Icons.Filled.Cloud,
                         title = "Live Weather, Assistant & Battery",
-                        titleBn = "লাইভ ওয়েদার ও ফুল অ্যাসিস্ট্যান্ট",
-                        detail = "লাইভ ওয়েদারের জন্য লোকেশন এবং ফোন ব্যাকগ্রাউন্ডে জেমিনি লাইভ-গার্ড সচল রাখতে ব্যাটারি অপ্টিমাইজেশন বন্ধ করুন।",
+                        subtitle = "Live Weather & Full Assistant",
+                        detail = "Allow location for local weather updates and disable battery optimization so background wake remains responsive.",
                         granted = permMap["location"]?.isGranted == true && permMap["battery"]?.isGranted == true,
                         actionText = if (permMap["location"]?.isGranted != true) "ALLOW WEATHER LOCATION" else "DISABLE BATTERY SLEEP",
                         onGrant = {
@@ -204,7 +204,7 @@ fun PermissionSetupWizard(
                                         .neonGlow(accents.secondaryGlow, blur = 10f, alpha = 0.6f),
                                     color = HudWhite
                                 )
-                                Text(titleBn, style = MaterialTheme.typography.labelSmall, color = accents.secondaryGlow)
+                                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = accents.secondaryGlow)
                             }
                             StatusBadge(
                                 label = if (granted) "GRANTED" else "PENDING",
@@ -298,7 +298,7 @@ fun PermissionSetupWizard(
 private data class StepSpec(
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val title: String,
-    val titleBn: String,
+    val subtitle: String,
     val detail: String,
     val granted: Boolean,
     val actionText: String,

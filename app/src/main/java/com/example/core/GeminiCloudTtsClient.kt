@@ -25,10 +25,9 @@ import java.io.FileOutputStream
 
 private const val TAG = "GeminiCloudTts"
 private val FIREBASE_TTS_MODELS = listOf(
-    "gemini-3.1-flash-tts-preview",
-    "gemini-2.5-flash-preview-tts"
+    "gemini-3.1-flash-tts-preview"
 )
-private const val TTS_TIMEOUT_MS = 22_000L
+private const val TTS_TIMEOUT_MS = 16_000L
 
 /**
  * Matches instruction script to text script so Bengali/Hindi phrases never inherit
@@ -66,33 +65,33 @@ internal fun buildNativeSpeechPrompt(
 
     return when {
         hasBengali -> when (mode) {
-            CoreVisualMode.MAYA -> "$emotionTagBn, স্বাভাবিক মিষ্টি বাংলা নারী কণ্ঠে পরিষ্কারভাবে বলুন:\n$clean"
-            CoreVisualMode.IRIS -> "$emotionTagBn, স্পষ্ট ও বুদ্ধিদীপ্ত বাংলা পুরুষ কণ্ঠে বলুন:\n$clean"
-            CoreVisualMode.VENOM -> "$emotionTagBn, গভীর ও ভারী বাংলা পুরুষ কণ্ঠে নাটকীয়ভাবে বলুন:\n$clean"
-            CoreVisualMode.ITACHI -> "$emotionTagBn, ধীর ও গম্ভীর বাংলা পুরুষ কণ্ঠে বলুন:\n$clean"
-            CoreVisualMode.ULTRON -> "$emotionTagBn, দৃঢ় ও কর্তৃত্বপূর্ণ বাংলা পুরুষ কণ্ঠে বলুন:\n$clean"
+            CoreVisualMode.MAYA -> "$emotionTagBn, নরম, মধুর, আবেগপূর্ণ ও স্বাভাবিক মিষ্টি বাংলা নারী কণ্ঠে পরিষ্কারভাবে বলুন:\n$clean"
+            CoreVisualMode.IRIS -> "$emotionTagBn, ঝকঝকে, চটপটে, স্পষ্ট ও বুদ্ধিদীপ্ত আধুনিক বাংলা কণ্ঠে বলুন:\n$clean"
+            CoreVisualMode.VENOM -> "$emotionTagBn, অতি ভারী, মোটা গলা, বুক কাঁপানো গভীর ভৌতিক রাক্ষুসে সিম্বায়োট কণ্ঠে নাটকীয়ভাবে বলুন:\n$clean"
+            CoreVisualMode.ITACHI -> "$emotionTagBn, ভারী, ধীর, শান্ত, রহস্যময় ও গভীর গম্ভীর পুরুষ কণ্ঠে বলুন:\n$clean"
+            CoreVisualMode.ULTRON -> "$emotionTagBn, শীতল, মোটা গলা, যান্ত্রিক, কর্তৃত্বপূর্ণ ও ভারী গম্ভীর সুপার-এআই পুরুষ কণ্ঠে বলুন:\n$clean"
         }
         hasHindi -> when (mode) {
-            CoreVisualMode.MAYA -> "$emotionTagHi, स्वाभाविक मधुर हिंदी महिला आवाज़ में बोलें:\n$clean"
-            CoreVisualMode.IRIS -> "$emotionTagHi, स्पष्ट और बुद्धिमान हिंदी पुरुष आवाज़ में बोलें:\n$clean"
-            CoreVisualMode.VENOM -> "$emotionTagHi, गहरी और भारी हिंदी पुरुष आवाज़ में बोलें:\n$clean"
-            CoreVisualMode.ITACHI -> "$emotionTagHi, संयत और गंभीर हिंदी पुरुष आवाज़ में बोलें:\n$clean"
-            CoreVisualMode.ULTRON -> "$emotionTagHi, दृढ़ और गंभीर हिंदी पुरुष आवाज़ में बोलें:\n$clean"
+            CoreVisualMode.MAYA -> "$emotionTagHi, स्वाभाविक मधुर और कोमल हिंदी महिला आवाज़ में बोलें:\n$clean"
+            CoreVisualMode.IRIS -> "$emotionTagHi, तेज़, स्पष्ट और बुद्धिमान आधुनिक हिंदी आवाज़ में बोलें:\n$clean"
+            CoreVisualMode.VENOM -> "$emotionTagHi, बेहद भारी, मोटी, गूंजती और डरावनी भूतिया राक्षसी सिम्बायोट आवाज़ में बोलें:\n$clean"
+            CoreVisualMode.ITACHI -> "$emotionTagHi, शांत, रहस्यमय, गहरी और भारी पुरुष आवाज़ में बोलें:\n$clean"
+            CoreVisualMode.ULTRON -> "$emotionTagHi, ठंडी, मोटी, दमदार और भारी सुपर-एआई पुरुष आवाज़ में बोलें:\n$clean"
         }
         else -> when (mode) {
-            CoreVisualMode.VENOM -> "Speak in a deep, gravelly, dark symbiote male voice with $emotionTagEn:\n$clean"
-            CoreVisualMode.MAYA -> "Speak in a natural, expressive female voice with $emotionTagEn:\n$clean"
-            CoreVisualMode.IRIS -> "Speak in a crisp, intelligent, smooth modern male voice with $emotionTagEn:\n$clean"
-            CoreVisualMode.ITACHI -> "Speak in a composed, unhurried low-mid male voice with $emotionTagEn:\n$clean"
-            CoreVisualMode.ULTRON -> "Speak in an authoritative, deep resonant adult male voice with $emotionTagEn:\n$clean"
+            CoreVisualMode.VENOM -> "Speak in an ultra-deep, thick, heavy chest-rumbling, eerie ghostly dark symbiote monster bass voice with $emotionTagEn:\n$clean"
+            CoreVisualMode.MAYA -> "Speak in a warm, natural, expressive feminine voice with $emotionTagEn:\n$clean"
+            CoreVisualMode.IRIS -> "Speak in a crisp, energetic, bright intelligent futuristic voice with $emotionTagEn:\n$clean"
+            CoreVisualMode.ITACHI -> "Speak in a calm, stoic, thick low baritone shinobi male voice with $emotionTagEn:\n$clean"
+            CoreVisualMode.ULTRON -> "Speak in a cold, commanding, thick chest-deep metallic AI commander bass voice with $emotionTagEn:\n$clean"
         }
     }
 }
 
 /**
  * Google Cloud Gemini Native Speech synthesis via Firebase AI Logic (zero API key required).
- * Renders natural expressive studio voices per agent over USAGE_MEDIA with WAV/MediaPlayer
- * and AudioFocus management so playback never truncates or gets swallowed.
+ * Renders natural expressive studio voices per agent over USAGE_MEDIA with WAV/MediaPlayer,
+ * per-agent PCM FX shaping (including ghostly symbiote audio for VENOM), and AudioFocus management.
  */
 class GeminiCloudTtsClient(private val context: Context) {
     @Volatile
@@ -105,21 +104,18 @@ class GeminiCloudTtsClient(private val context: Context) {
     private var cancelled = false
 
     @OptIn(PublicPreviewAPI::class)
-    suspend fun speak(
+    private suspend fun synthesizeToFile(
         text: String,
         mode: CoreVisualMode,
-        emotion: AgentEmotion = AgentEmotion.CALM,
-        onStart: () -> Unit,
-        onComplete: () -> Unit
-    ): Boolean {
+        emotion: AgentEmotion,
+        targetBaseFile: (ext: String) -> File
+    ): File? {
         val clean = text.trim().take(800)
-        if (clean.isEmpty()) return false
-        cancelled = false
-
+        if (clean.isEmpty()) return null
         val prompt = buildNativeSpeechPrompt(clean, mode, emotion)
 
         for (modelName in FIREBASE_TTS_MODELS) {
-            if (cancelled) return false
+            if (cancelled) return null
             try {
                 val inlineAudio = withContext(Dispatchers.IO) {
                     withTimeout(TTS_TIMEOUT_MS) {
@@ -135,16 +131,17 @@ class GeminiCloudTtsClient(private val context: Context) {
                     }
                 } ?: continue
 
-                if (cancelled) return false
+                if (cancelled) return null
                 val bytes = inlineAudio.inlineData
                 val mime = inlineAudio.mimeType.lowercase()
                 if (bytes.isEmpty()) continue
 
-                val playableFile = withContext(Dispatchers.IO) {
+                return withContext(Dispatchers.IO) {
                     if (mime.contains("l16") || mime.contains("pcm")) {
                         val sampleRate = extractSampleRate(mime)
-                        val file = File(context.cacheDir, "gemini_cloud_tts.wav")
-                        writePcmAsWavFile(bytes, sampleRate, file)
+                        val shapedPcm = PersonaAudioProcessor.applyPersonaAudioFx(bytes, sampleRate, mode)
+                        val file = targetBaseFile("wav")
+                        writePcmAsWavFile(shapedPcm, sampleRate, file)
                         file
                     } else {
                         val ext = when {
@@ -152,23 +149,73 @@ class GeminiCloudTtsClient(private val context: Context) {
                             mime.contains("ogg") -> "ogg"
                             else -> "mp3"
                         }
-                        val file = File(context.cacheDir, "gemini_cloud_tts.$ext")
+                        val file = targetBaseFile(ext)
                         FileOutputStream(file).use { it.write(bytes) }
                         file
                     }
-                }
-
-                if (playFileWithMediaPlayer(playableFile, mode, onStart, onComplete)) {
-                    return true
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Firebase TTS $modelName failed (${e.localizedMessage})", e)
+                DiagnosticLogBuffer.recordWarn(TAG, "Firebase Safety TTS ($modelName) failed: ${e.localizedMessage ?: "error"}")
             }
         }
         Log.w(TAG, "All Firebase Gemini TTS models unavailable for ${mode.displayName}")
-        return false
+        return null
+    }
+
+    suspend fun speak(
+        text: String,
+        mode: CoreVisualMode,
+        emotion: AgentEmotion = AgentEmotion.CALM,
+        cacheKey: String? = null,
+        onStart: () -> Unit,
+        onComplete: () -> Unit
+    ): Boolean {
+        val clean = text.trim().take(800)
+        if (clean.isEmpty()) return false
+        cancelled = false
+
+        if (cacheKey != null) {
+            val cachedWav = PersonaAudioProcessor.resolveCacheFile(context, "gemini", cacheKey, "wav")
+            if (cachedWav.exists() && cachedWav.length() > 512L) {
+                if (playFileWithMediaPlayer(cachedWav, mode, onStart, onComplete)) {
+                    return true
+                }
+            }
+        }
+
+        val playableFile = synthesizeToFile(
+            text = clean,
+            mode = mode,
+            emotion = emotion,
+            targetBaseFile = { ext ->
+                if (cacheKey != null) {
+                    PersonaAudioProcessor.resolveCacheFile(context, "gemini", cacheKey, ext)
+                } else {
+                    File(context.cacheDir, "gemini_cloud_tts.$ext")
+                }
+            }
+        ) ?: return false
+
+        return playFileWithMediaPlayer(playableFile, mode, onStart, onComplete)
+    }
+
+    suspend fun prewarmCache(
+        text: String,
+        mode: CoreVisualMode,
+        emotion: AgentEmotion = AgentEmotion.CALM,
+        cacheKey: String
+    ): Boolean {
+        val existing = PersonaAudioProcessor.resolveCacheFile(context, "gemini", cacheKey, "wav")
+        if (existing.exists() && existing.length() > 512L) return true
+        return synthesizeToFile(
+            text = text,
+            mode = mode,
+            emotion = emotion,
+            targetBaseFile = { ext -> PersonaAudioProcessor.resolveCacheFile(context, "gemini", cacheKey, ext) }
+        ) != null
     }
 
     private fun extractSampleRate(mime: String): Int {
@@ -234,13 +281,7 @@ class GeminiCloudTtsClient(private val context: Context) {
                         stopActivePlaybackOnly()
                         return@setOnPreparedListener
                     }
-                    if (mode == CoreVisualMode.VENOM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        runCatching {
-                            player.playbackParams = PlaybackParams()
-                                .setPitch(0.76f)
-                                .setSpeed(0.92f)
-                        }
-                    }
+                    PersonaAudioProcessor.applyPlaybackParams(player, mode)
                     onStart()
                     player.start()
                 }

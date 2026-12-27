@@ -64,7 +64,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.clip
@@ -72,7 +76,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.example.core.AgentEmotion
 import com.example.core.GuideStep
+import com.example.core.HudSound
 import com.example.core.SearchIntelCard
+import kotlinx.coroutines.delay
 import com.example.service.CapturedNotification
 import com.example.ui.CommsMessage
 import com.example.ui.MessageSender
@@ -108,6 +114,8 @@ fun CommsConsoleScreen(
     onPickImageForIris: () -> Unit,
     onStartRoboticGuide: () -> Unit,
     onProjectGuideOnScreen: (List<GuideStep>) -> Unit,
+    onStepVisualGuide: (GuideStep, Boolean) -> Unit = { _, _ -> },
+    onPlayHudSound: (HudSound) -> Unit = {},
     onOpenUrl: (String) -> Unit,
     onSaveSearchCard: (SearchIntelCard) -> Unit,
     onSummarizeWhatsApp: () -> Unit,
@@ -121,34 +129,34 @@ fun CommsConsoleScreen(
 
     val starterPrompts = when (uiState.settings.visualMode) {
         com.example.ui.theme.CoreVisualMode.ITACHI -> listOf(
-            "Itachi সিকিউরিটি চেক",
-            "Dry-run অডিট রিপোর্ট",
-            "স্ক্রিন সেফটি যাচাই করো",
-            "Maya সক্রিয় করো"
+            "Run Itachi security audit",
+            "Dry-run audit report",
+            "Verify screen safety",
+            "Activate Maya"
         )
         com.example.ui.theme.CoreVisualMode.ULTRON -> listOf(
-            "Ultron ফোনের কাজ রুট করো",
-            "Shatter boost করো",
-            "স্ক্যাম লিংক চেক করো",
-            "Venom অ্যাক্টিভেট করো"
+            "Ultron route phone controls",
+            "Trigger shatter boost",
+            "Scan suspicious links",
+            "Activate Venom"
         )
         com.example.ui.theme.CoreVisualMode.IRIS -> listOf(
-            "আজকের লাইভ ওয়েদার বলো",
-            "Free Fire অফিসিয়াল আপডেট",
-            "এই লিংকটি আসল কিনা যাচাই করো",
-            "Itachi অ্যাক্টিভেট করো"
+            "Check today's live weather",
+            "Free Fire official updates",
+            "Verify if this link is real",
+            "Activate Itachi"
         )
         com.example.ui.theme.CoreVisualMode.MAYA -> listOf(
-            "মায়া একটি ক্যাপশন লেখো",
-            "হোয়াটসঅ্যাপ সারসংক্ষেপ দাও",
-            "স্ক্রিন শেয়ার সমস্যা সমাধান করো",
-            "Ultron অ্যাক্টিভেট করো"
+            "Maya write a social caption",
+            "Summarize WhatsApp alerts",
+            "Fix screen share privacy",
+            "Activate Ultron"
         )
         com.example.ui.theme.CoreVisualMode.VENOM -> listOf(
-            "Venom overdrive চালাও",
-            "ফোনের জমে থাকা জাঙ্ক বিশ্লেষণ",
-            "স্ক্রিন পড়ে শোনাও",
-            "Maya সক্রিয় করো"
+            "Run Venom overdrive",
+            "Analyze device cache clutter",
+            "Read active screen aloud",
+            "Activate Maya"
         )
     }
 
@@ -317,7 +325,7 @@ fun CommsConsoleScreen(
                             color = HudWhite
                         )
                         Text(
-                            text = "একটি ITACHI সিস্টেমের ভেতরে থেকেই বাংলা, হিন্দি বা ইংরেজিতে কথা বলুন—Itachi, Ultron, Iris, Maya বা Venom ডাকলেই সেই কোর সাথে সাথে সক্রিয় হবে।",
+                            text = "Speak or type in English, Bengali, or Hindi inside one unified ITACHI console — call Itachi, Ultron, Iris, Maya, or Venom anytime to switch cores instantly.",
                             style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                             color = HudSilver
                         )
@@ -344,7 +352,12 @@ fun CommsConsoleScreen(
                         },
                         onOpenUrl = onOpenUrl,
                         onSaveSearchCard = onSaveSearchCard,
-                        onProjectGuideOnScreen = { onProjectGuideOnScreen(msg.guideSteps) }
+                        onProjectGuideOnScreen = {
+                            onPlayHudSound(HudSound.SCIENTIFIC_OPEN)
+                            onProjectGuideOnScreen(msg.guideSteps)
+                        },
+                        onStepVisualGuide = onStepVisualGuide,
+                        onPlayHudSound = onPlayHudSound
                     )
                 }
             }
@@ -469,7 +482,9 @@ private fun CommsBubble(
     onCopy: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onSaveSearchCard: (SearchIntelCard) -> Unit,
-    onProjectGuideOnScreen: () -> Unit
+    onProjectGuideOnScreen: () -> Unit,
+    onStepVisualGuide: (GuideStep, Boolean) -> Unit,
+    onPlayHudSound: (HudSound) -> Unit
 ) {
     val accents = LocalHudAccents.current
     if (message.sender == MessageSender.SYSTEM) {
@@ -594,10 +609,30 @@ private fun CommsBubble(
                             }
                         }
 
-                        // Visual Robotic Guide Overlay on analyzed screenshot
+                        // Visual Robotic Guide Overlay on analyzed screenshot with scientific step audio tour
                         if (!isUser && message.attachedPreview != null && message.guideSteps.isNotEmpty()) {
                             var stepIdx by remember(message.id) { mutableIntStateOf(0) }
+                            var autoPlayTour by remember(message.id) { mutableStateOf(false) }
                             val activeStep = message.guideSteps.getOrNull(stepIdx.coerceIn(0, message.guideSteps.lastIndex))
+
+                            LaunchedEffect(autoPlayTour, message.id, message.guideSteps.size) {
+                                if (autoPlayTour && message.guideSteps.size > 1) {
+                                    onPlayHudSound(HudSound.SCIENTIFIC_OPEN)
+                                    onStepVisualGuide(message.guideSteps[stepIdx.coerceIn(0, message.guideSteps.lastIndex)], true)
+                                    while (autoPlayTour && stepIdx < message.guideSteps.lastIndex) {
+                                        delay(2600L)
+                                        if (!autoPlayTour) break
+                                        stepIdx = (stepIdx + 1).coerceAtMost(message.guideSteps.lastIndex)
+                                        onStepVisualGuide(message.guideSteps[stepIdx], true)
+                                    }
+                                    if (autoPlayTour) {
+                                        delay(2200L)
+                                        onPlayHudSound(HudSound.ROBOTIC_LOCK)
+                                        autoPlayTour = false
+                                    }
+                                }
+                            }
+
                             Spacer(modifier = Modifier.height(8.dp))
                             Box(
                                 modifier = Modifier
@@ -631,6 +666,14 @@ private fun CommsBubble(
                                     }
                                 }
                             }
+                            activeStep?.let { step ->
+                                Text(
+                                    text = step.instruction,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accents.secondaryGlow,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -639,12 +682,53 @@ private fun CommsBubble(
                             ) {
                                 if (message.guideSteps.size > 1) {
                                     OutlinedButton(
-                                        onClick = { stepIdx = (stepIdx + 1) % message.guideSteps.size },
+                                        onClick = {
+                                            autoPlayTour = false
+                                            val prev = if (stepIdx > 0) stepIdx - 1 else message.guideSteps.lastIndex
+                                            stepIdx = prev
+                                            onStepVisualGuide(message.guideSteps[prev], true)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, accents.cardBorder),
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous target", tint = HudWhite, modifier = Modifier.size(16.dp))
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            autoPlayTour = false
+                                            val next = (stepIdx + 1) % message.guideSteps.size
+                                            stepIdx = next
+                                            onStepVisualGuide(message.guideSteps[next], true)
+                                        },
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, accents.secondaryGlow),
                                         modifier = Modifier.height(48.dp)
                                     ) {
-                                        Text("NEXT TARGET", style = MaterialTheme.typography.labelSmall, color = HudWhite)
+                                        Icon(Icons.Filled.SkipNext, contentDescription = "Next target", tint = accents.secondaryGlow, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("NEXT", style = MaterialTheme.typography.labelSmall, color = HudWhite)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (!autoPlayTour && stepIdx >= message.guideSteps.lastIndex) {
+                                                stepIdx = 0
+                                            }
+                                            autoPlayTour = !autoPlayTour
+                                            if (!autoPlayTour) onPlayHudSound(HudSound.UI_TICK)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, if (autoPlayTour) StatusEmerald else accents.secondaryGlow),
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (autoPlayTour) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                            contentDescription = if (autoPlayTour) "Pause step tour" else "Play step tour",
+                                            tint = if (autoPlayTour) StatusEmerald else accents.secondaryGlow,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(if (autoPlayTour) "STOP" else "TOUR", style = MaterialTheme.typography.labelSmall, color = HudWhite)
                                     }
                                 }
                                 OutlinedButton(

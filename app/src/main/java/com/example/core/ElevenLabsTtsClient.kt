@@ -33,8 +33,8 @@ private val ELEVENLABS_MODELS = listOf(
 class ElevenLabsTtsClient(private val context: Context) {
     private val client by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(28, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(16, TimeUnit.SECONDS)
             .build()
     }
 
@@ -65,6 +65,7 @@ class ElevenLabsTtsClient(private val context: Context) {
         mode: CoreVisualMode,
         emotion: AgentEmotion = AgentEmotion.CALM,
         overrideKey: String = "",
+        cacheKey: String? = null,
         onStart: (modelLabel: String) -> Unit,
         onComplete: () -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
@@ -73,6 +74,14 @@ class ElevenLabsTtsClient(private val context: Context) {
         val trimmed = text.take(900).trim()
         if (trimmed.isEmpty()) return@withContext false
         cancelled = false
+
+        if (cacheKey != null) {
+            val cachedMp3 = PersonaAudioProcessor.resolveCacheFile(context, "elevenlabs", cacheKey, "mp3")
+            if (cachedMp3.exists() && cachedMp3.length() > 512L) {
+                val played = playCachedFile(cachedMp3, mode, "ELEVENLABS HD", onStart, onComplete)
+                if (played) return@withContext true
+            }
+        }
 
         val hasBengali = trimmed.any { it in '\u0980'..'\u09FF' }
         val hasHindi = trimmed.any { it in '\u0900'..'\u097F' }
@@ -83,11 +92,11 @@ class ElevenLabsTtsClient(private val context: Context) {
         }
 
         val (baseStability, similarity, baseStyle) = when (mode) {
-            CoreVisualMode.VENOM -> Triple(0.34, 0.86, 0.65)
-            CoreVisualMode.MAYA -> Triple(0.46, 0.82, 0.42)
-            CoreVisualMode.IRIS -> Triple(0.58, 0.78, 0.25)
-            CoreVisualMode.ITACHI -> Triple(0.66, 0.80, 0.18)
-            CoreVisualMode.ULTRON -> Triple(0.62, 0.84, 0.30)
+            CoreVisualMode.VENOM -> Triple(0.28, 0.88, 0.72)
+            CoreVisualMode.MAYA -> Triple(0.46, 0.82, 0.45)
+            CoreVisualMode.IRIS -> Triple(0.58, 0.78, 0.28)
+            CoreVisualMode.ITACHI -> Triple(0.68, 0.80, 0.16)
+            CoreVisualMode.ULTRON -> Triple(0.62, 0.85, 0.34)
         }
         val (stability, style) = when (emotion) {
             AgentEmotion.ANGRY -> (baseStability - 0.14).coerceAtLeast(0.20) to (baseStyle + 0.32).coerceAtMost(0.95)
@@ -127,73 +136,83 @@ class ElevenLabsTtsClient(private val context: Context) {
 
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        Log.w(TAG, "ElevenLabs $modelId HTTP ${response.code}")
+                        val msg = "ElevenLabs $modelId HTTP ${response.code}"
+                        Log.w(TAG, msg)
+                        DiagnosticLogBuffer.recordWarn(TAG, "$msg — falling back to Google Safety TTS.")
                         return@use
                     }
                     val bytes = response.body?.bytes() ?: return@use
                     if (bytes.isEmpty()) return@use
 
-                    val cacheFile = File(context.cacheDir, "mousomi_elevenlabs_tts.mp3")
+                    val cacheFile = if (cacheKey != null) {
+                        PersonaAudioProcessor.resolveCacheFile(context, "elevenlabs", cacheKey, "mp3")
+                    } else {
+                        File(context.cacheDir, "mousomi_elevenlabs_tts.mp3")
+                    }
                     FileOutputStream(cacheFile).use { it.write(bytes) }
 
                     val label = if (modelId.contains("flash")) "ELEVENLABS FLASH" else "ELEVENLABS HD"
-                    val played = withContext(Dispatchers.Main) {
-                        stopActivePlaybackOnly()
-                        if (cancelled) return@withContext false
-                        try {
-                            requestSpeechAudioFocus()
-                            val mp = MediaPlayer().apply {
-                                setAudioAttributes(
-                                    AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                        .build()
-                                )
-                                setVolume(1.0f, 1.0f)
-                                setDataSource(cacheFile.absolutePath)
-                                setOnPreparedListener { player ->
-                                    if (cancelled) {
-                                        stopActivePlaybackOnly()
-                                        return@setOnPreparedListener
-                                    }
-                                    if (mode == CoreVisualMode.VENOM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                        runCatching {
-                                            player.playbackParams = PlaybackParams()
-                                                .setPitch(0.78f)
-                                                .setSpeed(0.93f)
-                                        }
-                                    }
-                                    onStart(label)
-                                    player.start()
-                                }
-                                setOnCompletionListener {
-                                    stopActivePlaybackOnly()
-                                    onComplete()
-                                }
-                                setOnErrorListener { _, _, _ ->
-                                    stopActivePlaybackOnly()
-                                    onComplete()
-                                    true
-                                }
-                                prepareAsync()
-                            }
-                            mediaPlayer = mp
-                            true
-                        } catch (e: Exception) {
-                            Log.e(TAG, "MediaPlayer ElevenLabs failed", e)
-                            abandonSpeechAudioFocus()
-                            false
-                        }
-                    }
+                    val played = playCachedFile(cacheFile, mode, label, onStart, onComplete)
                     if (played) return@withContext true
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "ElevenLabs $modelId failed: ${e.message}")
+                DiagnosticLogBuffer.recordWarn(TAG, "ElevenLabs $modelId error: ${e.localizedMessage}")
             }
         }
         false
+    }
+
+    private suspend fun playCachedFile(
+        cacheFile: File,
+        mode: CoreVisualMode,
+        label: String,
+        onStart: (modelLabel: String) -> Unit,
+        onComplete: () -> Unit
+    ): Boolean = withContext(Dispatchers.Main) {
+        stopActivePlaybackOnly()
+        if (cancelled) return@withContext false
+        try {
+            requestSpeechAudioFocus()
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setVolume(1.0f, 1.0f)
+                setDataSource(cacheFile.absolutePath)
+                setOnPreparedListener { player ->
+                    if (cancelled) {
+                        stopActivePlaybackOnly()
+                        return@setOnPreparedListener
+                    }
+                    PersonaAudioProcessor.applyPlaybackParams(player, mode)
+                    onStart(label)
+                    player.start()
+                }
+                setOnCompletionListener {
+                    stopActivePlaybackOnly()
+                    onComplete()
+                }
+                setOnErrorListener { _, _, _ ->
+                    stopActivePlaybackOnly()
+                    onComplete()
+                    true
+                }
+                prepareAsync()
+            }
+            mediaPlayer = mp
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "MediaPlayer ElevenLabs failed", e)
+            DiagnosticLogBuffer.recordWarn(TAG, "ElevenLabs playback failed: ${e.localizedMessage}")
+            abandonSpeechAudioFocus()
+            false
+        }
     }
 
     private fun requestSpeechAudioFocus() {

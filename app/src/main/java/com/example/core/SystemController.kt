@@ -155,6 +155,14 @@ class SystemController(private val context: Context) {
         return launchIntent(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")))
     }
 
+    fun openSmsDraft(number: String, message: String): Boolean {
+        val clean = number.filter { it.isDigit() || it == '+' }
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$clean")).apply {
+            putExtra("sms_body", message)
+        }
+        return launchIntent(intent)
+    }
+
     fun openBrowserSearch(query: String): Boolean {
         return launchIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(query)}")))
     }
@@ -177,6 +185,17 @@ class SystemController(private val context: Context) {
     fun openDisplaySettings(): Boolean = openSettings(Settings.ACTION_DISPLAY_SETTINGS)
     fun openBatterySettings(): Boolean = openSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS)
     fun openSoundSettings(): Boolean = openSettings(Settings.ACTION_SOUND_SETTINGS)
+    fun openSystemSettingsHome(): Boolean = openSettings(Settings.ACTION_SETTINGS)
+
+    fun isDoNotDisturbActive(): Boolean {
+        return try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                ?: return false
+            nm.currentInterruptionFilter != android.app.NotificationManager.INTERRUPTION_FILTER_ALL
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun setDoNotDisturb(enable: Boolean): Boolean {
         return try {
@@ -190,6 +209,88 @@ class SystemController(private val context: Context) {
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    fun toggleDoNotDisturb(): Result<Boolean> {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            ?: return Result.failure(IllegalStateException("Notification service unavailable"))
+        if (!nm.isNotificationPolicyAccessGranted) {
+            return Result.failure(SecurityException("Grant Do Not Disturb permission first"))
+        }
+        val next = !isDoNotDisturbActive()
+        return if (setDoNotDisturb(next)) {
+            Result.success(next)
+        } else {
+            Result.failure(IllegalStateException("Could not toggle Do Not Disturb"))
+        }
+    }
+
+    fun getMediaVolumePercent(): Int {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return 50
+            val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            ((cur * 100f) / max).toInt().coerceIn(0, 100)
+        } catch (_: Exception) {
+            50
+        }
+    }
+
+    fun adjustMediaVolume(deltaSteps: Int): Int {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return 50
+            val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            val next = (cur + deltaSteps).coerceIn(0, max)
+            am.setStreamVolume(
+                android.media.AudioManager.STREAM_MUSIC,
+                next,
+                android.media.AudioManager.FLAG_SHOW_UI
+            )
+            ((next * 100f) / max).toInt().coerceIn(0, 100)
+        } catch (_: Exception) {
+            getMediaVolumePercent()
+        }
+    }
+
+    fun getRingerModeLabel(): String {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return "NORMAL"
+            when (am.ringerMode) {
+                android.media.AudioManager.RINGER_MODE_SILENT -> "SILENT"
+                android.media.AudioManager.RINGER_MODE_VIBRATE -> "VIBRATE"
+                else -> "RING"
+            }
+        } catch (_: Exception) {
+            "RING"
+        }
+    }
+
+    fun toggleRingerSilentOrNormal(): Result<String> {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                ?: return Result.failure(IllegalStateException("Audio service unavailable"))
+            val nextMode = when (am.ringerMode) {
+                android.media.AudioManager.RINGER_MODE_NORMAL -> android.media.AudioManager.RINGER_MODE_VIBRATE
+                android.media.AudioManager.RINGER_MODE_VIBRATE -> android.media.AudioManager.RINGER_MODE_NORMAL
+                else -> android.media.AudioManager.RINGER_MODE_NORMAL
+            }
+            am.ringerMode = nextMode
+            Result.success(getRingerModeLabel())
+        } catch (e: SecurityException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun getCurrentBrightnessPercent(): Int {
+        return try {
+            val raw = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+            ((raw * 100f) / 255f).toInt().coerceIn(5, 100)
+        } catch (_: Exception) {
+            50
         }
     }
 
