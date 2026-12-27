@@ -1,0 +1,6 @@
+{
+  "name": "MOUSOMI AI",
+  "description": "Four-mode intelligent Android AI assistant (ULTRON, IRIS, ITACHI, MAYA) with 3D glowing orbs, neon border light, Room memory core, safety-checked phone control, vision analysis, and ElevenLabs/TTS voice.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

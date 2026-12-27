@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">MOUSOMI AI</string>
+    <string name="brand_title">MOUSOMI AI</string>
+    <string name="accessibility_service_description">Allows MOUSOMI AI to execute user-approved navigation actions (Home, Back, Recents, Notifications, Quick Settings) only when explicitly commanded. Never reads passwords or bypasses secure screens.</string>
+    <string name="guard_channel_name">MOUSOMI AI Live Guard</string>
+    <string name="guard_channel_desc">Keeps MOUSOMI AI active during an approved Live Mode session.</string>
+    <string name="guard_notif_title">MOUSOMI AI Active</string>
+    <string name="guard_notif_text">Tap to return • Mode: %1$s</string>
+    <string name="guard_notif_stop">STOP</string>
+</resources>
